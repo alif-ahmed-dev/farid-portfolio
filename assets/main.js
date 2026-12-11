@@ -604,7 +604,6 @@
       uTrail: { value: Array.from({ length: 16 }, function () { return new THREE.Vector4(99, 99, -10, 0); }) },
       uTrailVel: { value: Array.from({ length: 16 }, function () { return new THREE.Vector2(0, 0); }) },
       uScatter: { value: 0 },
-      uColorMix: { value: 0 },
       uMorph: { value: 0 },
       uPointPx: { value: 1.5 },
       uHalfH: { value: H / 2 },
@@ -614,7 +613,7 @@
       uMipMix: { value: 0 },
       uShock: { value: new THREE.Vector4(0, 0, -10, 0) },
       uPhoto: { value: 0 },
-      uParticle: { value: 1 },
+      uHover: { value: 0 },
       uViewport: { value: new THREE.Vector2(1, 1) },
       uPR: { value: Math.min(window.devicePixelRatio || 1, tierDPR) }
     };
@@ -647,6 +646,7 @@
         "uniform float uSnap;",
         "uniform vec2 uViewport;",
         "uniform float uIntro;",
+        "uniform float uHover;",
         "uniform float uFinal;",
         "uniform float uMipMix;",
         "uniform vec4 uShock;",
@@ -658,6 +658,7 @@
         "varying float vLight;",
         "varying float vSoft;",
         "varying float vIntro;",
+        "varying float vLocal;",
         "void main(){",
         "  float m = smoothstep(0.0, 1.0, uMorph);",
         "  vShade = mix(aShade, aShadeB, m);",
@@ -685,8 +686,8 @@
         /* scroll scatter: drift outward + dissolve (bell curve over journey) */
         "  float ang = aSeed * 6.2831;",
         "  vec3 dir = vec3(cos(ang), sin(ang) * 0.7 + 0.35, (aSeed - 0.5) * 1.6);",
-        "  p += dir * uScatter * (0.5 + aSeed * 1.9);",
-        "  p.y += uScatter * uScatter * (0.4 + aSeed * 1.1);",
+        "  p += dir * uScatter * (0.32 + aSeed * 1.25);",
+        "  p.y += uScatter * uScatter * (0.25 + aSeed * 0.7);",
         /* mouse repel, scaled to portrait width (B is narrow/full-body,
            a hero-sized radius would blow a hole through the torso) */
         "  float mScale = mix(1.0, 0.42, m);",
@@ -728,13 +729,15 @@
         /* fast attack, long glide home with slight overshoot settle */
         "    float life = (1.0 - exp(-age * 9.0)) * exp(-age * 2.3);",
         "    float fall = g * life;",
-        "    float throwAmt = fall * (0.065 + min(spd, 2.5) * 0.045) * mScale;",
+        "    float throwAmt = fall * (0.085 + min(spd, 2.5) * 0.06) * mScale;",
         "    p.xy += vdir * throwAmt;",
         "    p.xy += vperp * sign(perp) * fall * fall * 0.012 * mScale;",
         "    p.xy += rnd * fall * fall * 0.004 * mScale;",
         "    p.z += fall * 0.03;",
         "    vHole = max(vHole, fall);",
         "  }",
+        "  float localG = exp(-(dist * dist) / (0.06 * mScale * mScale));",
+        "  vLocal = max(vHole, localG * uHover);",
         "  float introE = smoothstep(0.0, 1.0, max(uIntro, uFinal));",
         "  p = mix(p, aPosIntro, introE);",
         "  vFade = mix(vFade, 1.0, introE);",
@@ -743,7 +746,7 @@
            per-frame from subject area / drawn count), shrink in the dust
            fade, never a fat minimum that overlaps neighbours */
         "  float shrink = mix(0.30, 1.0, pow(vFade, 0.65));",
-        "  gl_PointSize = max(uPointPx * 10.0 / -mv.z * shrink, 1.0);",
+        "  gl_PointSize = max(uPointPx * 10.0 / -mv.z * shrink * (1.0 + min(uScatter, 1.0) * 0.45), 1.0);",
         "  gl_Position = projectionMatrix * mv;",
         /* snap formed portraits to the device-pixel grid: one point,
            one pixel, exact tiling like the photo itself */
@@ -764,10 +767,10 @@
         "varying float vLight;",
         "varying float vIntro;",
         "varying float vSoft;",
+        "varying float vLocal;",
         "uniform float uScatter;",
-        "uniform float uColorMix;",
+        "uniform float uIntro;",
         "uniform float uPointPx;",
-        "uniform float uParticle;",
         "void main(){",
         /* dust dissolve: density thins smoothly (random per-particle
            survival), alpha eases — no rows, stripes or hard edge */
@@ -778,15 +781,16 @@
            0.72 light end turned every highlight gray */
         "  float lumC = dot(vColor, vec3(0.2126, 0.7152, 0.0722));",
         "  vec3 bw = mix(vec3(0.88), vec3(0.045), pow(1.0 - lumC, 1.08));",
-        /* v12: the SAME particles carry true sampled RGB; hover mixes
-           B&W -> color in place, dispersion continues while colored */
-        "  vec3 col = mix(bw, vColor, uColorMix);",
+        /* v16: colour is LOCAL only — a small pool around the cursor;
+           the rest of the portrait never changes */
+        "  vec3 col = mix(bw, vColor, clamp(vLocal * 1.5, 0.0, 1.0));",
         "  col = mix(col, vec3(0.07), vIntro);",
         "  col = clamp(mix(col, col * 1.20 + 0.05, vLight * 0.28), 0.0, 1.0);",
         "  float dustA = mix(0.30, 1.0, pow(vFade, 0.7));",
         "  float pd = length(gl_PointCoord - 0.5);",
         "  dustA *= mix(1.0, smoothstep(0.5, 0.10, pd) * 0.94 + 0.06, clamp(vSoft, 0.0, 1.0) * 0.9);",
-        "  float a = dustA * uParticle * (1.0 - uScatter * 0.78) * (1.0 - vHole * 0.05);",
+        "  float vis = max(max(min(uScatter * 1.2, 1.0), uIntro), clamp(vLocal * 1.7, 0.0, 1.0));",
+        "  float a = dustA * vis * (1.0 - min(uScatter, 1.0) * 0.30);",
         "  if (a < 0.004) discard;",
         "  gl_FragColor = vec4(col, a);",
         "}"
@@ -806,18 +810,23 @@
       bwT.encoding = THREE.sRGBEncoding; colT.encoding = THREE.sRGBEncoding;
       var m = new THREE.ShaderMaterial({
         uniforms: { uBw: { value: bwT }, uCol: { value: colT },
-          uColorMix: uniforms.uColorMix, uPhoto: uniforms.uPhoto,
+          uHover: uniforms.uHover, uMouse: uniforms.uMouse,
+          uPhoto: uniforms.uPhoto, uSize: { value: new THREE.Vector2(w, h) },
           uMorph: uniforms.uMorph, uWhich: { value: which } },
         transparent: true, depthWrite: false, depthTest: false,
         vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
         fragmentShader: [
           "uniform sampler2D uBw; uniform sampler2D uCol;",
-          "uniform float uColorMix; uniform float uPhoto; uniform float uMorph; uniform float uWhich;",
+          "uniform float uHover; uniform vec2 uMouse; uniform vec2 uSize; uniform float uPhoto; uniform float uMorph; uniform float uWhich;",
           "varying vec2 vUv;",
           "void main(){",
           "  vec4 bw = texture2D(uBw, vUv);",
           "  vec4 col = texture2D(uCol, vUv);",
-          "  vec4 c = mix(bw, col, uColorMix);",
+          "  vec2 lp = (vUv - 0.5) * uSize;",
+          "  float ms = mix(1.0, 0.42, uMorph);",
+          "  vec2 md = lp - uMouse;",
+          "  float pool = exp(-dot(md, md) / (0.11 * ms * ms)) * uHover;",
+          "  vec4 c = mix(bw, col, clamp(pool * 1.25, 0.0, 1.0));",
           "  float fadeH = mix(0.19, 0.24, uWhich);",
           "  float fade = smoothstep(0.0, fadeH, vUv.y);",
           "  float side = mix(1.0 - uMorph, uMorph, uWhich);",
@@ -952,7 +961,9 @@
       var mS = smooth(0.0, 1.0, uniforms.uMorph.value);
       var subjArea = areaA + (areaB - areaA) * mS;
       var pr = uniforms.uPR.value;
-      var target = Math.round(subjArea * pr * pr * 1.0 * tierScale);
+      var activity = Math.max(Math.min(uniforms.uScatter.value, 1),
+        uniforms.uMouseStr.value, uniforms.uIntro.value);
+      var target = Math.round(subjArea * pr * pr * (0.6 + 1.7 * activity) * tierScale);
       target = Math.max(160000, Math.min(count, target));
       target = Math.round(target / 4096) * 4096;
       if (Math.abs(target - drawnCount) > count * 0.02) {
@@ -1082,8 +1093,8 @@
       frameEMA = frameEMA * 0.95 + dt * 0.05;
       if (t - lastWatch > 2) {
         lastWatch = t;
-        if (frameEMA > 0.026 && tierScale > 0.42) {
-          tierScale = Math.max(0.42, tierScale * 0.72);
+        if (frameEMA > 0.026 && tierScale > 0.55) {
+          tierScale = Math.max(0.55, tierScale * 0.78);
           if (tierDPR > 1.1) {
             tierDPR = Math.max(1.1, tierDPR - 0.25);
             renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, tierDPR));
@@ -1119,17 +1130,15 @@
       uniforms.uTrailOn.value = (lastMouseT && idle < 2600) ? 1 : 0;
       /* head repel glides to the cursor instead of jumping per event */
       uniforms.uMouse.value.lerp(targetMouse, damp(18));
-      /* B&W <-> color crossfade ~600ms, same particles throughout */
-      var cRate = colorTarget > uniforms.uColorMix.value ? 4.6 : 3.6;
-      uniforms.uColorMix.value += (colorTarget - uniforms.uColorMix.value) * damp(cRate);
-      if (Math.abs(colorTarget - uniforms.uColorMix.value) < 0.002) uniforms.uColorMix.value = colorTarget;
+      /* hover presence (stationary cursor keeps the colour pool) */
+      uniforms.uHover.value += (colorTarget - uniforms.uHover.value) * damp(7);
       var portraitCy = journey(dt);
+      /* v16 root-cause fix: the photo plane NEVER hides for hover.
+         It only fades for the scroll scatter / intro morph, so the
+         portrait stays a perfectly clear photo at all times and only
+         a small local pool around the cursor colours / disperses. */
       var formedNow = Math.max(0, 1 - Math.min(uniforms.uScatter.value, 1));
-      uniforms.uPhoto.value = formedNow * (1 - uniforms.uIntro.value) *
-        (1 - uniforms.uMouseStr.value * 0.20);
-      uniforms.uParticle.value = 0.20 + 0.80 * Math.max(
-        Math.min(uniforms.uScatter.value, 1), uniforms.uMouseStr.value * 0.55,
-        uniforms.uIntro.value);
+      uniforms.uPhoto.value = formedNow * (1 - uniforms.uIntro.value);
       if (touchPos) {
         var force = performance.now() - lastForceTrail > 110;
         if (force) lastForceTrail = performance.now();
