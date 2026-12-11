@@ -341,6 +341,12 @@
      (assets/portrait-data.js). Dark points on light gray, z-depth
      from brightness, mouse repel + scroll scatter. Falls back to
      the monochrome photo if WebGL is unavailable. */
+  /* About page photo: tap toggles color (hover handled in CSS) */
+  document.querySelectorAll(".about-photo").forEach(function (fig) {
+    fig.addEventListener("touchstart", function () { fig.classList.add("color-on"); }, { passive: true });
+    fig.addEventListener("touchend", function () { fig.classList.remove("color-on"); }, { passive: true });
+    fig.addEventListener("touchcancel", function () { fig.classList.remove("color-on"); }, { passive: true });
+  });
   var canvas = document.getElementById("gl");
   function glFallback() {
     document.body.classList.add("no-gl");
@@ -366,22 +372,27 @@
        is absent, B mirrors A so the system still runs. */
     function decode(b64, aspect) {
       var raw = atob(b64);
-      var count = raw.length / 6; /* x16, y16, shade8, seed8 */
+      var count = raw.length / 8; /* x16, y16, shade8, seed8, rgb565 */
       var W = 4.6, H = W / aspect;
       var pos = new Float32Array(count * 3);
       var shade = new Float32Array(count);
       var seed = new Float32Array(count);
+      var color = new Float32Array(count * 3);
       for (var i = 0; i < count; i++) {
-        var x = ((raw.charCodeAt(i * 6) << 8) | raw.charCodeAt(i * 6 + 1)) / 65535;
-        var y = ((raw.charCodeAt(i * 6 + 2) << 8) | raw.charCodeAt(i * 6 + 3)) / 65535;
-        var sh = raw.charCodeAt(i * 6 + 4) / 255;
+        var x = ((raw.charCodeAt(i * 8) << 8) | raw.charCodeAt(i * 8 + 1)) / 65535;
+        var y = ((raw.charCodeAt(i * 8 + 2) << 8) | raw.charCodeAt(i * 8 + 3)) / 65535;
+        var sh = raw.charCodeAt(i * 8 + 4) / 255;
+        var c565 = (raw.charCodeAt(i * 8 + 6) << 8) | raw.charCodeAt(i * 8 + 7);
+        color[i * 3] = ((c565 >> 11) & 31) / 31;
+        color[i * 3 + 1] = ((c565 >> 5) & 63) / 63;
+        color[i * 3 + 2] = (c565 & 31) / 31;
         pos[i * 3] = (x - 0.5) * W;
         pos[i * 3 + 1] = (0.5 - y) * H;
         pos[i * 3 + 2] = (sh - 0.45) * 0.24; /* darker = closer */
         shade[i] = sh;
-        seed[i] = raw.charCodeAt(i * 6 + 5) / 255;
+        seed[i] = raw.charCodeAt(i * 8 + 5) / 255;
       }
-      return { pos: pos, shade: shade, seed: seed, count: count, W: W, H: H };
+      return { pos: pos, shade: shade, seed: seed, color: color, count: count, W: W, H: H };
     }
     var aspectA = window.FARID_POINTS_ASPECT || 1;
     var A = decode(window.FARID_POINTS, aspectA);
@@ -397,6 +408,7 @@
     var posA = new Float32Array(count * 3);
     var shadeA = new Float32Array(count);
     var seedA = new Float32Array(count);
+    var colorA = new Float32Array(count * 3);
     for (var i2 = 0; i2 < count; i2++) {
       var ai = Math.floor(i2 * A.count / count) % A.count;
       var h1 = Math.sin(i2 * 127.1) * 43758.5453, h2 = Math.sin(i2 * 311.7) * 12543.123;
@@ -405,9 +417,13 @@
       posA[i2 * 3 + 2] = A.pos[ai * 3 + 2];
       shadeA[i2] = A.shade[ai];
       seedA[i2] = A.seed[ai];
+      colorA[i2 * 3] = A.color[ai * 3];
+      colorA[i2 * 3 + 1] = A.color[ai * 3 + 1];
+      colorA[i2 * 3 + 2] = A.color[ai * 3 + 2];
     }
     var posB = new Float32Array(count * 3);
     var shadeB = new Float32Array(count);
+    var colorBv = new Float32Array(count * 3);
     /* Fit B inside A's box (aspects differ) and stride-sample B evenly
        over the whole portrait — sequential sampling would truncate it. */
     var fitB = Math.min(A.W / B.W, A.H / B.H);
@@ -417,6 +433,9 @@
       posB[j * 3 + 1] = B.pos[bj * 3 + 1] * fitB;
       posB[j * 3 + 2] = B.pos[bj * 3 + 2];
       shadeB[j] = B.shade[bj];
+      colorBv[j * 3] = B.color[bj * 3];
+      colorBv[j * 3 + 1] = B.color[bj * 3 + 1];
+      colorBv[j * 3 + 2] = B.color[bj * 3 + 2];
     }
     var W = A.W, H = A.H;
     var geo = new THREE.BufferGeometry();
@@ -425,6 +444,8 @@
     geo.setAttribute("aShade", new THREE.BufferAttribute(shadeA, 1));
     geo.setAttribute("aShadeB", new THREE.BufferAttribute(shadeB, 1));
     geo.setAttribute("aSeed", new THREE.BufferAttribute(seedA, 1));
+    geo.setAttribute("aColor", new THREE.BufferAttribute(colorA, 3));
+    geo.setAttribute("aColorB", new THREE.BufferAttribute(colorBv, 3));
 
     var uniforms = {
       uTime: { value: 0 },
@@ -437,6 +458,7 @@
       uTrail: { value: Array.from({ length: 24 }, function () { return new THREE.Vector4(99, 99, -10, 0); }) },
       uTrailVel: { value: Array.from({ length: 24 }, function () { return new THREE.Vector2(0, 0); }) },
       uScatter: { value: 0 },
+      uColorMix: { value: 0 },
       uMorph: { value: 0 },
       uSize: { value: 19 },
       uHalfH: { value: H / 2 },
@@ -451,6 +473,8 @@
         "attribute float aShade;",
         "attribute float aShadeB;",
         "attribute float aSeed;",
+        "attribute vec3 aColor;",
+        "attribute vec3 aColorB;",
         "uniform float uTime;",
         "uniform vec2 uMouse;",
         "uniform vec2 uMouseVel;",
@@ -463,11 +487,13 @@
         "uniform float uHalfH;",
         "uniform float uPR;",
         "varying float vShade;",
+        "varying vec3 vColor;",
         "varying float vFade;",
         "varying float vHole;",
         "void main(){",
         "  float m = smoothstep(0.0, 1.0, uMorph);",
         "  vShade = mix(aShade, aShadeB, m);",
+        "  vColor = mix(aColor, aColorB, m);",
         "  vec3 p = mix(position, aPosB, m);",
         /* A: dissolve only near the bottom (lowest ~14%) so torso/suit
            stays solid — v6 fade started up at the chest.
@@ -531,25 +557,30 @@
         "  }",
         "  vec4 mv = modelViewMatrix * vec4(p, 1.0);",
         /* v9: ~2x points, so points shrink (detail resolves, no mush) */
-        "  float size = uSize * 0.70 * (0.62 + vShade * 0.38) * uPR;",
+        "  float size = uSize * 0.64 * (0.66 + vShade * 0.34) * uPR;",
         "  gl_PointSize = size / -mv.z;",
         "  gl_Position = projectionMatrix * mv;",
         "}"
       ].join("\n"),
       fragmentShader: [
         "varying float vShade;",
+        "varying vec3 vColor;",
         "varying float vFade;",
         "varying float vHole;",
         "uniform float uScatter;",
+        "uniform float uColorMix;",
         "void main(){",
         "  vec2 uv = gl_PointCoord - 0.5;",
         "  float d = length(uv);",
-        "  float alpha = smoothstep(0.5, 0.30, d);",
+        "  float alpha = smoothstep(0.5, 0.43, d);",
         /* v8 MEDIUM ramp: between v6 solid black and v7 washed 0.16 —
            darkest 0.07 (near-black only in deepest shadow), light end
            0.72, linear shade so midtones keep presence. */
-        "  vec3 col = mix(vec3(0.72), vec3(0.07), vShade);",
-        "  float a = alpha * (0.50 + vShade * 0.45) * vFade * (1.0 - uScatter * 0.55) * (1.0 - vHole * 0.20);",
+        "  vec3 bw = mix(vec3(0.72), vec3(0.07), vShade);",
+        /* v12: the SAME particles carry true sampled RGB; hover mixes
+           B&W -> color in place, dispersion continues while colored */
+        "  vec3 col = mix(bw, vColor, uColorMix);",
+        "  float a = alpha * (0.86 + vShade * 0.14) * vFade * (1.0 - uScatter * 0.55) * (1.0 - vHole * 0.20);",
         "  if (a < 0.004) discard;",
         "  gl_FragColor = vec4(col, a);",
         "}"
@@ -568,36 +599,6 @@
        whole journey and reforms portrait A in the hero. */
     var hero = document.querySelector(".hero");
     var slot = document.getElementById("morph-slot");
-    /* Color hover: original color cutout (same crop the sampler used)
-       fades in exactly over particle B bounds; leave -> B&W particles. */
-    var colorB = null;
-    if (slot && window.FARID_POINTS_B) {
-      colorB = document.createElement("img");
-      colorB.id = "color-b";
-      colorB.src = "assets/farid-portrait-b-color.png";
-      colorB.alt = "";
-      colorB.setAttribute("aria-hidden", "true");
-      slot.appendChild(colorB);
-      var showC = function () { colorB.classList.add("on"); };
-      var hideC = function () { colorB.classList.remove("on"); };
-      colorB.addEventListener("mouseenter", showC);
-      colorB.addEventListener("mouseleave", hideC);
-      colorB.addEventListener("touchstart", showC, { passive: true });
-      colorB.addEventListener("touchend", hideC, { passive: true });
-      colorB.addEventListener("touchcancel", hideC, { passive: true });
-    }
-    function alignColorB() {
-      if (!colorB || !slot) return;
-      var img = slot.querySelector("img:not(#color-b)") || slot;
-      var r = img.getBoundingClientRect();
-      var fr = slot.getBoundingClientRect();
-      var wantH = Math.min(r.height, r.width / aspectB, window.innerHeight * 0.9);
-      var wantW = wantH * aspectB;
-      colorB.style.width = wantW + "px";
-      colorB.style.height = wantH + "px";
-      colorB.style.left = (r.left - fr.left + (r.width - wantW) / 2) + "px";
-      colorB.style.top = (r.top - fr.top + r.height - wantH) + "px";
-    }
     var heroBox = { cx: 0, cyDoc: 0, w: 600 };
     var vw = 1, vh = 1, wpp = 0.01;
     function layout() {
@@ -634,10 +635,10 @@
         w: boxW
       };
     }
-    layout(); alignColorB();
-    window.addEventListener("resize", function () { layout(); alignColorB(); });
-    window.addEventListener("load", function () { layout(); alignColorB(); });
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { layout(); alignColorB(); });
+    layout();
+    window.addEventListener("resize", function () { layout(); });
+    window.addEventListener("load", function () { layout(); });
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { layout(); });
 
     var scrollVelBoost = 0, lastSy = window.scrollY || 0;
     function clamp01(v) { return Math.min(1, Math.max(0, v)); }
@@ -693,6 +694,7 @@
     var lastMouseT = 0, prevHit = null;
     var clockT = new THREE.Clock();
     var trailIdx = 0, lastTrail = null;
+    var colorTarget = 0;
     var targetMouse = new THREE.Vector2(99, 99);
     var tmpV = new THREE.Vector3(), tmpDir = new THREE.Vector3();
     function pointerMove(clientX, clientY) {
@@ -729,10 +731,18 @@
       prevHit = { x: lx, y: ly };
       lastMouseT = performance.now();
       targetMouse.set(lx, ly); /* frame loop damps uMouse toward this */
+      /* color hover: pointer inside current portrait bounds (morph-aware
+         width: A wide, B narrow full-body) -> particles turn colorful */
+      var mNow = uniforms.uMorph.value;
+      var halfW = (W * (1 - mNow) + B.W * fitB * mNow) / 2 * 0.94;
+      var halfH = H / 2 * 0.98;
+      colorTarget = (Math.abs(lx) < halfW && Math.abs(ly) < halfH
+        && uniforms.uScatter.value < 0.35) ? 1 : 0;
     }
     if (fine) window.addEventListener("mousemove", function (e) {
       pointerMove(e.clientX, e.clientY);
     }, { passive: true });
+    document.addEventListener("mouseleave", function () { colorTarget = 0; });
     /* touch: finger drag disperses along its path, release reforms.
        Passive listeners + no preventDefault — page scroll stays native;
        dispersion simply follows the touch point during scroll/drag. */
@@ -743,10 +753,11 @@
     window.addEventListener("touchmove", onTouch, { passive: true });
     window.addEventListener("touchend", function () {
       lastMouseT = 0; /* head repel releases; trail decays -> reform */
+      colorTarget = 0;
       prevHit = null; lastTrail = null;
     }, { passive: true });
     window.addEventListener("touchcancel", function () {
-      lastMouseT = 0; prevHit = null; lastTrail = null;
+      lastMouseT = 0; colorTarget = 0; prevHit = null; lastTrail = null;
     }, { passive: true });
 
     var running = true;
@@ -778,6 +789,10 @@
       uniforms.uMouseVel.value.multiplyScalar(Math.exp(-dt * 6));
       /* head repel glides to the cursor instead of jumping per event */
       uniforms.uMouse.value.lerp(targetMouse, damp(18));
+      /* B&W <-> color crossfade ~600ms, same particles throughout */
+      var cRate = colorTarget > uniforms.uColorMix.value ? 4.6 : 3.6;
+      uniforms.uColorMix.value += (colorTarget - uniforms.uColorMix.value) * damp(cRate);
+      if (Math.abs(colorTarget - uniforms.uColorMix.value) < 0.002) uniforms.uColorMix.value = colorTarget;
       journey(dt);
       smx += (mx - smx) * damp(2.4);
       smy += (my - smy) * damp(2.4);
