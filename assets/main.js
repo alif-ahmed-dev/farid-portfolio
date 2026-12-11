@@ -432,10 +432,6 @@
       var orderKey = new Float32Array(count);
       var cellOf = new Int32Array(count);
       var gridIdx = new Int32Array(gw * gh).fill(-1);
-      var BAYER = [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,
-                   12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,
-                   3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,
-                   15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
       var n = 0;
       for (var cell = 0; cell < gw * gh; cell++) {
         var byte = raw.charCodeAt(cell >> 3);
@@ -458,10 +454,9 @@
         hh = ((hh ^ (hh >> 13)) * 1274126177) >>> 0;
         seed[n] = ((hh ^ (hh >> 16)) >>> 8) / 16777216;
         color[n * 3] = r; color[n * 3 + 1] = g; color[n * 3 + 2] = b;
-        /* Bayer ordered-decimation key: any prefix is a regular lattice
-           subset (random subsets grain/alias against the photo) */
-        orderKey[n] = BAYER[(gy & 7) * 8 + (gx & 7)] / 64 +
-          (((gx * 374761393 + gy * 668265263) >>> 8) / 16777216) * 0.001;
+        /* v15: hash order only — Bayer lattice prefixes printed a visible
+           halftone dot grid on the rest portrait */
+        orderKey[n] = seed[n];
         cellOf[n] = cell;
         gridIdx[cell] = n;
         n++;
@@ -501,10 +496,10 @@
     var conn = navigator.connection || {};
     var saveData = !!conn.saveData || /2g/.test(conn.effectiveType || "");
     /* capability tiers: invisible quality scaling, same look/feel */
-    var tier = "ultra", cap = 780000, tierDPR = 2;
-    if (!fine || window.innerWidth < 1280 || cores <= 6 || mem <= 4) { tier = "high"; cap = 580000; tierDPR = 1.75; }
-    if (window.innerWidth < 820 || cores <= 4 || mem <= 3) { tier = "balanced"; cap = 440000; tierDPR = 1.5; }
-    if (window.innerWidth < 480 || cores <= 2 || mem <= 2 || saveData) { tier = "lite"; cap = 300000; tierDPR = 1.25; }
+    var tier = "ultra", cap = 980000, tierDPR = 2;
+    if (!fine || window.innerWidth < 1280 || cores <= 6 || mem <= 4) { tier = "high"; cap = 760000; tierDPR = 1.75; }
+    if (window.innerWidth < 820 || cores <= 4 || mem <= 3) { tier = "balanced"; cap = 560000; tierDPR = 1.5; }
+    if (window.innerWidth < 480 || cores <= 2 || mem <= 2 || saveData) { tier = "lite"; cap = 380000; tierDPR = 1.25; }
     var tierScale = 1;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, tierDPR));
     var count = Math.min(fullCount, cap);
@@ -618,6 +613,8 @@
       uFinal: { value: 0 },
       uMipMix: { value: 0 },
       uShock: { value: new THREE.Vector4(0, 0, -10, 0) },
+      uPhoto: { value: 0 },
+      uParticle: { value: 1 },
       uViewport: { value: new THREE.Vector2(1, 1) },
       uPR: { value: Math.min(window.devicePixelRatio || 1, tierDPR) }
     };
@@ -666,7 +663,7 @@
         "  vShade = mix(aShade, aShadeB, m);",
         "  vColor = mix(mix(aColor, aColorMip, uMipMix), mix(aColorB, aColorBMip, uMipMix), m);",
         "  vIntro = max(uIntro, uFinal);",
-        "  vSoft = uSnap;",
+        "  vSoft = 0.0;",
         "  vSeed = aSeed;",
         "  vec3 p = mix(position, aPosB, m);",
         /* v14 dust dissolve: long smooth gradient (A lowest ~19% of
@@ -676,6 +673,7 @@
         "  float fadeA = smoothstep(-uHalfH, -uHalfH * 0.62, p.y);",
         "  float fadeB = smoothstep(-uHalfH, -uHalfH * 0.52, p.y);",
         "  vFade = mix(fadeA, fadeB, m);",
+        "  vSoft = 1.0 - vFade;",
         "  float drift = pow(1.0 - vFade, 2.0);",
         "  float seed2 = fract(aSeed * 13.73);",
         "  float seed3 = fract(aSeed * 29.17);",
@@ -696,19 +694,9 @@
         "  float dist = length(d);",
         /* v14 precise local repel: radius ~1/4 of before, gentler push */
         "  float push = exp(-(dist * dist) / (0.085 * mScale * mScale)) * uMouseStr;",
-        "  p.z += push * 0.10;",
+        "  p.z += push * 0.035;",
         /* cursor torch light: tight radius, subtle brighten */
-        "  vLight = exp(-(dist * dist) / (0.16 * mScale * mScale)) * uMouseStr;",
-        /* click shockwave: expanding ring disperses, then reforms */
-        "  float sAge = uTime - uShock.z;",
-        "  if (sAge > 0.0 && sAge < 1.6) {",
-        "    vec2 sd = p.xy - uShock.xy;",
-        "    float sDist = length(sd);",
-        "    float waveR = sAge * 2.4 * mScale;",
-        "    float wave = exp(-pow(sDist - waveR, 2.0) / (0.035 * mScale * mScale)) * exp(-sAge * 2.1) * uShock.w;",
-        "    p.xy += (sd / max(sDist, 0.001)) * wave * 0.17 * mScale;",
-        "    p.z += wave * 0.13;",
-        "  }",
+        "  vLight = exp(-(dist * dist) / (0.07 * mScale * mScale)) * uMouseStr;",
         /* attraction trail: tight ring dragged along cursor velocity */
         "  p.z += push * length(uMouseVel) * 0.03;",
         /* cursor-path dispersion: every recent cursor position shoves
@@ -728,23 +716,23 @@
         "    vec2 vdir = spd > 0.001 ? vel / spd : vec2(1.0, 0.0);",
         "    vec2 vperp = vec2(-vdir.y, vdir.x);",
         /* impulse centre travels with inertia along the swipe */
-        "    vec2 centre = tp.xy + vdir * min(age * (0.25 + spd * 0.22), 0.85) * mScale;",
+        "    vec2 centre = tp.xy + vdir * min(age * (0.10 + spd * 0.08), 0.30) * mScale;",
         "    vec2 td = p.xy - centre;",
         "    float along = dot(td, vdir);",
         "    float perp = dot(td, vperp);",
         /* anisotropic falloff: long stream along motion, narrow across —
            continuous fluid ribbon, never dotted circles */
-        "    float sigA = (0.30 + min(spd, 2.5) * 0.16) * mScale;",
-        "    float sigP = 0.16 * mScale;",
+        "    float sigA = (0.20 + min(spd, 2.5) * 0.07) * mScale;",
+        "    float sigP = 0.085 * mScale;",
         "    float g = exp(-(along * along) / (sigA * sigA) - (perp * perp) / (sigP * sigP));",
         /* fast attack, long glide home with slight overshoot settle */
-        "    float life = (1.0 - exp(-age * 11.0)) * exp(-age * 1.02);",
+        "    float life = (1.0 - exp(-age * 9.0)) * exp(-age * 2.3);",
         "    float fall = g * life;",
-        "    float throwAmt = fall * (0.42 + min(spd, 2.5) * 0.38) * mScale;",
+        "    float throwAmt = fall * (0.065 + min(spd, 2.5) * 0.045) * mScale;",
         "    p.xy += vdir * throwAmt;",
-        "    p.xy += vperp * sign(perp) * fall * fall * 0.045 * mScale;",
-        "    p.xy += rnd * fall * fall * 0.016 * mScale;",
-        "    p.z += fall * 0.10;",
+        "    p.xy += vperp * sign(perp) * fall * fall * 0.012 * mScale;",
+        "    p.xy += rnd * fall * fall * 0.004 * mScale;",
+        "    p.z += fall * 0.03;",
         "    vHole = max(vHole, fall);",
         "  }",
         "  float introE = smoothstep(0.0, 1.0, max(uIntro, uFinal));",
@@ -779,6 +767,7 @@
         "uniform float uScatter;",
         "uniform float uColorMix;",
         "uniform float uPointPx;",
+        "uniform float uParticle;",
         "void main(){",
         /* dust dissolve: density thins smoothly (random per-particle
            survival), alpha eases — no rows, stripes or hard edge */
@@ -793,19 +782,55 @@
            B&W -> color in place, dispersion continues while colored */
         "  vec3 col = mix(bw, vColor, uColorMix);",
         "  col = mix(col, vec3(0.07), vIntro);",
-        "  col = clamp(mix(col, col * 1.20 + 0.05, vLight * 0.55), 0.0, 1.0);",
+        "  col = clamp(mix(col, col * 1.20 + 0.05, vLight * 0.28), 0.0, 1.0);",
         "  float dustA = mix(0.30, 1.0, pow(vFade, 0.7));",
         "  float pd = length(gl_PointCoord - 0.5);",
-        "  dustA *= mix(1.0, smoothstep(0.5, 0.10, pd) * 0.94 + 0.06, vSoft * 0.88);",
-        "  float a = dustA * (1.0 - uScatter * 0.78) * (1.0 - vHole * 0.05);",
+        "  dustA *= mix(1.0, smoothstep(0.5, 0.10, pd) * 0.94 + 0.06, clamp(vSoft, 0.0, 1.0) * 0.9);",
+        "  float a = dustA * uParticle * (1.0 - uScatter * 0.78) * (1.0 - vHole * 0.05);",
         "  if (a < 0.004) discard;",
         "  gl_FragColor = vec4(col, a);",
         "}"
       ].join("\n")
     });
 
+    mat.depthTest = false;
     var points = new THREE.Points(geo, mat);
+    points.renderOrder = 2;
     var group = new THREE.Group();
+    /* v15 clean-photo underlay: exact-crop photo planes aligned to the
+       particle boxes. At rest the photo carries clarity (no dot grid);
+       particles take over through scatter/hover. */
+    var texLoader = new THREE.TextureLoader();
+    function photoMesh(bwUrl, colorUrl, w, h, which) {
+      var bwT = texLoader.load(bwUrl), colT = texLoader.load(colorUrl);
+      bwT.encoding = THREE.sRGBEncoding; colT.encoding = THREE.sRGBEncoding;
+      var m = new THREE.ShaderMaterial({
+        uniforms: { uBw: { value: bwT }, uCol: { value: colT },
+          uColorMix: uniforms.uColorMix, uPhoto: uniforms.uPhoto,
+          uMorph: uniforms.uMorph, uWhich: { value: which } },
+        transparent: true, depthWrite: false, depthTest: false,
+        vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+        fragmentShader: [
+          "uniform sampler2D uBw; uniform sampler2D uCol;",
+          "uniform float uColorMix; uniform float uPhoto; uniform float uMorph; uniform float uWhich;",
+          "varying vec2 vUv;",
+          "void main(){",
+          "  vec4 bw = texture2D(uBw, vUv);",
+          "  vec4 col = texture2D(uCol, vUv);",
+          "  vec4 c = mix(bw, col, uColorMix);",
+          "  float fadeH = mix(0.19, 0.24, uWhich);",
+          "  float fade = smoothstep(0.0, fadeH, vUv.y);",
+          "  float side = mix(1.0 - uMorph, uMorph, uWhich);",
+          "  gl_FragColor = vec4(c.rgb, c.a * fade * side * uPhoto);",
+          "}"
+        ].join("\n")
+      });
+      var mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
+      mesh.position.z = -0.03; mesh.renderOrder = 1;
+      return mesh;
+    }
+    group.add(photoMesh("assets/portrait-a-bw.png", "assets/portrait-a-color.png", W, H, 0));
+    group.add(photoMesh("assets/portrait-b-bw.png", "assets/portrait-b-color.png", B.W * fitB, B.H * fitB, 1));
     group.add(points);
     scene.add(group);
 
@@ -816,8 +841,6 @@
        whole journey and reforms portrait A in the hero. */
     var hero = document.querySelector(".hero");
     var slot = document.getElementById("morph-slot");
-    var cta = document.querySelector(".cta");
-    var ctaBox = null;
     var heroBox = { cx: 0, cyDoc: 0, w: 600 };
     var slotBox = null;
     function docPos(el) {
@@ -840,7 +863,7 @@
       var zone;
       if (vw > 640) {
         zone = {
-          x0: vw * (vw > 1024 ? 0.53 : 0.47), x1: vw * 0.945,
+          x0: vw * (vw > 1280 ? 0.53 : vw > 1024 ? 0.56 : 0.58), x1: vw * 0.945,
           y0: metaR.bottom - heroR.top + 18,
           y1: h1R.bottom - heroR.top
         };
@@ -859,10 +882,6 @@
         cyDoc: heroR.top + sy + zone.y0 + (boxW / aspectA) / 2,
         w: boxW
       };
-      if (cta) {
-        var cdp = docPos(cta);
-        ctaBox = { topDoc: cdp.y, h: cta.offsetHeight };
-      }
       if (slot) {
         var img0 = slot.querySelector("img") || slot;
         var dp = docPos(img0);
@@ -933,7 +952,7 @@
       var mS = smooth(0.0, 1.0, uniforms.uMorph.value);
       var subjArea = areaA + (areaB - areaA) * mS;
       var pr = uniforms.uPR.value;
-      var target = Math.round(subjArea * pr * pr * 0.62 * tierScale);
+      var target = Math.round(subjArea * pr * pr * 1.0 * tierScale);
       target = Math.max(160000, Math.min(count, target));
       target = Math.round(target / 4096) * 4096;
       if (Math.abs(target - drawnCount) > count * 0.02) {
@@ -943,36 +962,12 @@
       var spacingCss = Math.sqrt(subjArea / drawnCount);
       var density = drawnCount / (A.count + (B.count - A.count) * mS);
       uniforms.uMipMix.value = Math.min(1, Math.max(0, (0.88 - density) / 0.55));
-      uniforms.uPointPx.value = spacingCss * pr * 1.58;
+      uniforms.uPointPx.value = spacingCss * pr * 1.18;
       uniforms.uViewport.value.set(vw * pr, vh * pr);
       /* snap only when formed (hero rest / About rest), release through
          the scatter journey so motion stays fluid */
       var formed = Math.max(1 - smooth(0.015, 0.10, p), smooth(0.90, 0.985, p));
-      /* scroll story phase 2: About B scatters again toward Selected
-         Work / Contact and reforms as the FH monogram beside the CTA */
-      uniforms.uFinal.value = 0;
-      if (ctaBox && slotBox && p >= 0.999) {
-        var start2 = slotBox.topDoc + vh * 0.55;
-        var end2 = Math.max(ctaBox.topDoc - vh * 0.55, start2 + 1);
-        var p2 = clamp01((sy - start2) / (end2 - start2));
-        if (p2 > 0) {
-          var e2 = smooth(0, 1, p2);
-          var fhW = vw > 640 ? 262 : 178; /* on-screen FH width px */
-          var fhBoxW = fhW * W / 2.7;
-          var fhCx = vw > 640 ? vw * 0.80 : vw * 0.5;
-          var fhCy = ctaBox.topDoc - sy + ctaBox.h * 0.42;
-          var cx2 = cx + (fhCx - cx) * e2;
-          var cy2 = cy + (fhCy - cy) * e2;
-          var boxW2 = boxW + (fhBoxW - boxW) * e2;
-          group.scale.setScalar((boxW2 * wpp) / W);
-          group.position.set((cx2 - vw / 2) * wpp, (vh / 2 - cy2) * wpp, 0);
-          uniforms.uScatter.value = Math.pow(Math.sin(Math.PI * Math.min(p2 / 0.92, 1)), 1.25);
-          uniforms.uFinal.value = smooth(0.52, 0.96, p2);
-          formed = Math.max(formed * (1 - p2), smooth(0.92, 1, p2));
-          cy = cy2;
-        }
-      }
-      uniforms.uSnap.value = formed * (1 - Math.min(uniforms.uScatter.value, 1)) * 0.35;
+      uniforms.uSnap.value = formed * (1 - Math.min(uniforms.uScatter.value, 1));
       return cy;
     }
 
@@ -1067,13 +1062,6 @@
         uniforms.uIntro.value = 1;
       }
     } catch (err) { introT0 = -1; }
-    /* click/tap portrait: shockwave ripple */
-    window.addEventListener("pointerdown", function (e) {
-      pointerMove(e.clientX, e.clientY, true);
-      if (colorTarget > 0) {
-        uniforms.uShock.value.set(targetMouse.x, targetMouse.y, clockT.getElapsedTime(), 1);
-      }
-    }, { passive: true });
     var running = true;
     document.addEventListener("visibilitychange", function () {
       running = !document.hidden;
@@ -1136,6 +1124,12 @@
       uniforms.uColorMix.value += (colorTarget - uniforms.uColorMix.value) * damp(cRate);
       if (Math.abs(colorTarget - uniforms.uColorMix.value) < 0.002) uniforms.uColorMix.value = colorTarget;
       var portraitCy = journey(dt);
+      var formedNow = Math.max(0, 1 - Math.min(uniforms.uScatter.value, 1));
+      uniforms.uPhoto.value = formedNow * (1 - uniforms.uIntro.value) *
+        (1 - uniforms.uMouseStr.value * 0.20);
+      uniforms.uParticle.value = 0.20 + 0.80 * Math.max(
+        Math.min(uniforms.uScatter.value, 1), uniforms.uMouseStr.value * 0.55,
+        uniforms.uIntro.value);
       if (touchPos) {
         var force = performance.now() - lastForceTrail > 110;
         if (force) lastForceTrail = performance.now();
