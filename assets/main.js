@@ -569,10 +569,24 @@
                     [120,45,18,150],[174,45,18,150],[120,111,72,18]];
     var fhAreas = FH_RECTS.map(function (r) { return r[2] * r[3]; });
     var fhTotal = fhAreas.reduce(function (a, b) { return a + b; }, 0);
+    var fhRng = 0x9E3779B9 | 0;
     for (var fi = 0; fi < count; fi++) {
-      var h1 = ((fi * 2654435761) >>> 8) / 16777216;
-      var h2 = ((fi * 2246822519) >>> 8) / 16777216;
-      var h3 = ((fi * 3266489917) >>> 8) / 16777216;
+      /* v21: mulberry32 stream — sequential multiplicative hashes
+         put FH points on a lattice whose gaps striped the thin
+         horizontal bars; a real RNG stream fills every bar evenly
+         for any drawn prefix */
+      fhRng = fhRng + 0x6D2B79F5 | 0;
+      var rt = Math.imul(fhRng ^ fhRng >>> 15, 1 | fhRng);
+      rt = rt + Math.imul(rt ^ rt >>> 7, 61 | rt) ^ rt;
+      var h1 = ((rt ^ rt >>> 14) >>> 0) / 4294967296;
+      fhRng = fhRng + 0x6D2B79F5 | 0;
+      rt = Math.imul(fhRng ^ fhRng >>> 15, 1 | fhRng);
+      rt = rt + Math.imul(rt ^ rt >>> 7, 61 | rt) ^ rt;
+      var h2 = ((rt ^ rt >>> 14) >>> 0) / 4294967296;
+      fhRng = fhRng + 0x6D2B79F5 | 0;
+      rt = Math.imul(fhRng ^ fhRng >>> 15, 1 | fhRng);
+      rt = rt + Math.imul(rt ^ rt >>> 7, 61 | rt) ^ rt;
+      var h3 = ((rt ^ rt >>> 14) >>> 0) / 4294967296;
       var pickR = h1 * fhTotal, ri = 0;
       while (pickR > fhAreas[ri]) { pickR -= fhAreas[ri]; ri++; }
       var rect = FH_RECTS[ri];
@@ -614,6 +628,9 @@
       uFinal: { value: 0 },
       uMipMix: { value: 0 },
       uShock: { value: new THREE.Vector4(0, 0, -10, 0) },
+      /* v21 water ripples: last 4 (x, y, birthTime, strength) in
+         portrait space — click/tap + pointer-enter fire one */
+      uRipples: { value: Array.from({ length: 4 }, function () { return new THREE.Vector4(99, 99, -10, 0); }) },
       uPhotoA: { value: 1 },
       uPhotoB: { value: 0 },
       uPartVis: { value: 0 },
@@ -654,6 +671,7 @@
         "uniform float uFinal;",
         "uniform float uMipMix;",
         "uniform vec4 uShock;",
+        "uniform vec4 uRipples[4];",
         "varying float vShade;",
         "varying vec3 vColor;",
         "varying float vFade;",
@@ -677,7 +695,7 @@
         "  float mVel = 6.0 * mRaw * (1.0 - mRaw) / 0.54;", /* morph speed 0..~2.8 */
         "  vShade = mix(aShade, aShadeB, m);",
         "  vColor = mix(mix(aColor, aColorMip, uMipMix), mix(aColorB, aColorBMip, uMipMix), m);",
-        "  vIntro = max(uIntro, uFinal);",
+        "  vIntro = 0.0; /* set from per-particle introE below */",
         "  vSoft = 0.0;",
         "  vSeed = aSeed;",
         "  vec3 p = mix(position, aPosB, m);",
@@ -780,6 +798,25 @@
         "    vStretch = max(vStretch, clamp(fall * 1.1, 0.0, 1.0));",
         "    vHole = max(vHole, fall);",
         "  }",
+        /* v21 water ripple: expanding ring wave through the portrait —
+           radial displacement + z lift on a travelling wave packet */
+        "  for (int i = 0; i < 4; i++) {",
+        "    vec4 rp = uRipples[i];",
+        "    float rage = uTime - rp.z;",
+        "    if (rage < 0.0 || rage > 2.4 || rp.w < 0.01) continue;",
+        "    vec2 rd = p.xy - rp.xy;",
+        "    float rdist = length(rd);",
+        "    vec2 rdir = rdist > 0.001 ? rd / rdist : vec2(1.0, 0.0);",
+        "    float radius = rage * 2.35;",
+        "    float packet = exp(-pow(rdist - radius, 2.0) / 0.045)",
+        "      * exp(-rage * 1.45) * rp.w;",
+        "    float phase = (rdist - radius) * 20.0;",
+        "    p.xy += rdir * packet * 0.068 * cos(phase);",
+        "    p.z += packet * 0.055 * sin(phase);",
+        "    vHole = max(vHole, packet * 0.95);",
+        "    vVel += rdir * packet * 1.4;",
+        "    vStretch = max(vStretch, clamp(packet * 1.2, 0.0, 1.0));",
+        "  }",
         "  float localG = exp(-(dist * dist) / (0.06 * mScale * mScale));",
         "  vLocal = max(vHole, localG * uHover);",
         /* intro gathers with the same per-particle stagger */
@@ -787,6 +824,10 @@
         "  float introE = introRaw * introRaw * (3.0 - 2.0 * introRaw);",
         "  p = mix(p, aPosIntro, introE);",
         "  vFade = mix(vFade, 1.0, introE);",
+        /* v21: blackness follows THIS particle's gather amount, so the
+           FH monogram is uniform solid black and colour only returns
+           as each particle leaves the monogram for the face */
+        "  vIntro = introE;",
         "  vec4 mv = modelViewMatrix * vec4(p, 1.0);",
         /* v14: point = exactly the drawn spacing on screen (uPointPx set
            per-frame from subject area / drawn count), shrink in the dust
@@ -794,7 +835,7 @@
         "  float shrink = mix(0.30, 1.0, pow(vFade, 0.65));",
         /* velocity size: fast particles swell slightly (motion energy),
            depth layers attenuate naturally through -mv.z */
-        "  float vSize = 1.0 + min(uScatter, 1.0) * 0.40 + vStretch * 0.35;",
+        "  float vSize = 1.0 + min(uScatter, 1.0) * 0.40 + vStretch * 0.35 + vIntro * 1.15;",
         "  gl_PointSize = max(uPointPx * 10.0 / -mv.z * shrink * vSize, 1.0);",
         "  gl_Position = projectionMatrix * mv;",
         /* snap formed portraits to the device-pixel grid: one point,
@@ -837,7 +878,7 @@
         /* v17: WHOLE portrait turns colourful on hover (smooth uHover
            fade); displacement stays local near the cursor */
         "  vec3 col = mix(bw, vColor, clamp(max(uHover, vLocal * 1.5), 0.0, 1.0));",
-        "  col = mix(col, vec3(0.07), vIntro);",
+        "  col = mix(col, vec3(0.07), smoothstep(0.18, 0.72, vIntro));",
         "  col = clamp(mix(col, col * 1.20 + 0.05, vLight * 0.28), 0.0, 1.0);",
         "  float dustA = mix(0.30, 1.0, pow(vFade, 0.7));",
         /* v20 velocity stretch: point sprite elongates along its motion
@@ -854,7 +895,7 @@
         /* seamless takeover: particle alpha is the exact complement of
            the photo plane alpha (uPartVis from CPU), same colours — the
            layer never reads as a separate sheet over the photo */
-        "  float vis = max(max(uPartVis, uIntro), clamp(vLocal * 1.7, 0.0, 1.0));",
+        "  float vis = max(max(uPartVis, smoothstep(0.04, 0.45, vIntro)), clamp(vLocal * 1.7, 0.0, 1.0));",
         "  float a = dustA * vis * (1.0 - min(uScatter, 1.0) * 0.30);",
         "  if (a < 0.004) discard;",
         "  gl_FragColor = vec4(col, a);",
@@ -877,12 +918,12 @@
         uniforms: { uBw: { value: bwT }, uCol: { value: colT },
           uHover: uniforms.uHover, uMouse: uniforms.uMouse,
           uPhotoA: uniforms.uPhotoA, uPhotoB: uniforms.uPhotoB, uTime: uniforms.uTime, uMouseVel: uniforms.uMouseVel, uSize: { value: new THREE.Vector2(w, h) },
-          uMorph: uniforms.uMorph, uWhich: { value: which } },
+          uMorph: uniforms.uMorph, uWhich: { value: which }, uRipples: uniforms.uRipples },
         transparent: true, depthWrite: false, depthTest: false,
         vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
         fragmentShader: [
           "uniform sampler2D uBw; uniform sampler2D uCol;",
-          "uniform float uHover; uniform vec2 uMouse; uniform vec2 uSize; uniform float uPhotoA; uniform float uPhotoB; uniform float uMorph; uniform float uWhich; uniform float uTime; uniform vec2 uMouseVel;",
+          "uniform float uHover; uniform vec2 uMouse; uniform vec2 uSize; uniform float uPhotoA; uniform float uPhotoB; uniform float uMorph; uniform float uWhich; uniform float uTime; uniform vec2 uMouseVel; uniform vec4 uRipples[4];",
           "varying vec2 vUv;",
           "void main(){",
           "  vec2 lp0 = (vUv - 0.5) * uSize;",
@@ -895,10 +936,28 @@
           "  float wave = sin(mdist * 26.0 / ms - uTime * 7.0) * fall;",
           "  vec2 dir = mdist > 0.001 ? md / mdist : vec2(0.0);",
           "  vec2 wuv = vUv + (dir * wave * 0.011 - uMouseVel * fall * 0.010) / vec2(uSize.x / uSize.y, 1.0);",
+          /* v21 click/enter water ripple on the photo itself: expanding
+             ring refracts the image, crest catches a little light */
+          "  float crest = 0.0;",
+          "  for (int i = 0; i < 4; i++) {",
+          "    vec4 rp = uRipples[i];",
+          "    float rage = uTime - rp.z;",
+          "    if (rage < 0.0 || rage > 2.4 || rp.w < 0.01) continue;",
+          "    vec2 rd = lp0 - rp.xy;",
+          "    float rdist = length(rd);",
+          "    vec2 rdir = rdist > 0.001 ? rd / rdist : vec2(1.0, 0.0);",
+          "    float radius = rage * 2.35;",
+          "    float packet = exp(-pow(rdist - radius, 2.0) / 0.045)",
+          "      * exp(-rage * 1.45) * rp.w;",
+          "    float phase = (rdist - radius) * 20.0;",
+          "    wuv += rdir * packet * 0.023 * cos(phase) / vec2(uSize.x / uSize.y, 1.0);",
+          "    crest += packet * sin(phase);",
+          "  }",
           "  vec4 bw = texture2D(uBw, wuv);",
           "  vec4 col = texture2D(uCol, wuv);",
           /* v17: whole portrait colourful on hover, smooth fade */
           "  vec4 c = mix(bw, col, clamp(uHover, 0.0, 1.0));",
+          "  c.rgb = clamp(c.rgb + crest * 0.085, 0.0, 1.0);",
           "  float fadeH = mix(0.19, 0.24, uWhich);",
           "  float fade = smoothstep(0.0, fadeH, vUv.y);",
           "  float side = mix(1.0 - uMorph, uMorph, uWhich);",
@@ -910,8 +969,8 @@
       mesh.position.z = -0.03; mesh.renderOrder = 1;
       return mesh;
     }
-    group.add(photoMesh("assets/portrait-a-bw.png?v=20", "assets/portrait-a-color.png?v=20", W, H, 0));
-    group.add(photoMesh("assets/portrait-b-bw.png?v=20", "assets/portrait-b-color.png?v=20", B.W * fitB, B.H * fitB, 1));
+    group.add(photoMesh("assets/portrait-a-bw.png?v=21", "assets/portrait-a-color.png?v=21", W, H, 0));
+    group.add(photoMesh("assets/portrait-b-bw.png?v=21", "assets/portrait-b-color.png?v=21", B.W * fitB, B.H * fitB, 1));
     group.add(points);
     scene.add(group);
 
@@ -1052,7 +1111,7 @@
       /* snap only when formed (hero rest / About rest), release through
          the scatter journey so motion stays fluid */
       var formed = Math.max(1 - smooth(0.015, 0.10, p), smooth(0.90, 0.985, p));
-      uniforms.uSnap.value = formed * (1 - Math.min(uniforms.uScatter.value, 1));
+      uniforms.uSnap.value = formed * (1 - Math.min(uniforms.uScatter.value, 1)) * (1 - uniforms.uIntro.value); /* v21: no pixel-snap in FH — snap lattice moired the thin horizontal bars into stripes */
       return cy;
     }
 
@@ -1105,11 +1164,33 @@
       var halfH = H / 2 * 0.98;
       colorTarget = (Math.abs(lx) < halfW && Math.abs(ly) < halfH
         && uniforms.uScatter.value < 0.35) ? 1 : 0;
+      /* v21: pointer entering the portrait drops a water ripple */
+      if (colorTarget && !prevInside) fireRipple(lx, ly, 0.85);
+      prevInside = !!colorTarget;
+      return { x: lx, y: ly, inside: !!colorTarget };
     }
+    var prevInside = false, rippleIdx = 0, lastRippleT = -9;
+    function fireRipple(lx, ly, strength) {
+      if (uniforms.uIntro.value > 0.05 || uniforms.uScatter.value > 0.35) return;
+      var now = clockT.getElapsedTime();
+      if (now - lastRippleT < 0.30) return; /* tap = enter + down: one ripple */
+      lastRippleT = now;
+      uniforms.uRipples.value[rippleIdx].set(lx, ly, now, strength);
+      rippleIdx = (rippleIdx + 1) % 4;
+    }
+    /* v21: click/tap on the portrait = expanding fluid ripple */
+    window.addEventListener("pointerdown", function (e) {
+      if (e.target && e.target.closest && e.target.closest("a,button")) return;
+      var pos = pointerMove(e.clientX, e.clientY, true);
+      if (pos && pos.inside) {
+        lastRippleT = -9; /* a deliberate click always ripples */
+        fireRipple(pos.x, pos.y, 1.0);
+      }
+    }, { passive: true });
     if (fine) window.addEventListener("mousemove", function (e) {
       pointerMove(e.clientX, e.clientY);
     }, { passive: true });
-    document.addEventListener("mouseleave", function () { colorTarget = 0; });
+    document.addEventListener("mouseleave", function () { colorTarget = 0; prevInside = false; });
     /* touch: finger drag disperses along its path, release reforms.
        Passive listeners + no preventDefault — page scroll stays native;
        dispersion simply follows the touch point during scroll/drag. */
@@ -1130,13 +1211,13 @@
     window.addEventListener("touchend", function () {
       touchPos = null;
       lastMouseT = 0; /* head repel releases; trail decays -> reform */
-      colorTarget = 0;
+      colorTarget = 0; prevInside = false;
       prevHit = null; lastTrail = null;
     }, { passive: true });
     /* touchcancel = browser took the gesture for scrolling, finger is
        usually still down: keep touchPos, touchend will clear it. */
 
-    /* FH intro: every homepage load/reload, ~2s total. Particles
+    /* FH intro: every homepage load/reload, ~4s total (1.6s hold + 2.4s morph). Particles
        hold the monogram, then morph into portrait A. Reduced motion
        never inits GL, so it skips the intro entirely. */
     var introT0 = -1;
@@ -1178,14 +1259,17 @@
       }
       function damp(rate) { return 1 - Math.exp(-dt * rate); }
       uniforms.uTime.value = t;
-      if (introT0 === -2 && window.__fhLift) introT0 = window.__fhLift + 300;
+      /* v21 cinematic timing: FH holds ~1.6s clearly, then morphs to
+         the face over ~2.4s with smootherstep easing (no jerk). The
+         clock starts at the first frame AFTER preloader lift, so a
+         late GL init can never skip the monogram. */
+      if (introT0 === -2 && window.__fhLift) introT0 = performance.now() + 250;
       if (introT0 > 0) {
         var ie = (performance.now() - introT0) / 1000;
-        if (ie < 0) uniforms.uIntro.value = 1;
-        else if (ie < 0.9) uniforms.uIntro.value = 1;
-        else if (ie < 2.4) {
-          var ip = (ie - 0.9) / 1.5;
-          uniforms.uIntro.value = 1 - ip * ip * (3 - 2 * ip);
+        if (ie < 1.6) uniforms.uIntro.value = 1;
+        else if (ie < 4.0) {
+          var ip = (ie - 1.6) / 2.4;
+          uniforms.uIntro.value = 1 - ip * ip * ip * (ip * (ip * 6 - 15) + 10);
         } else { uniforms.uIntro.value = 0; introT0 = -1; }
       }
       var syNow = window.scrollY || 0;
@@ -1213,7 +1297,7 @@
          behind the particles mid-morph (visible ghost shadow over the
          work list). A is fully gone by p=0.14, B only fades in as it
          gathers (p 0.78-0.88, fully formed before scatter ends). */
-      uniforms.uPhotoA.value = (1 - smooth(0.025, 0.14, journeyP)) * (1 - uniforms.uIntro.value);
+      uniforms.uPhotoA.value = (1 - smooth(0.025, 0.14, journeyP)) * (1 - smooth(0.08, 0.45, uniforms.uIntro.value)); /* v21: photo stays out until FH has mostly become the face — no colour stripes behind the monogram */
       uniforms.uPhotoB.value = smooth(0.78, 0.88, journeyP);
       /* particles fade in exactly as the photo fades out (complement),
          so the handover is invisible — one image, two states */
