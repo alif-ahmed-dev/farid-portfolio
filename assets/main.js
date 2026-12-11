@@ -496,10 +496,12 @@
     var conn = navigator.connection || {};
     var saveData = !!conn.saveData || /2g/.test(conn.effectiveType || "");
     /* capability tiers: invisible quality scaling, same look/feel */
-    var tier = "ultra", cap = 980000, tierDPR = 2;
-    if (!fine || window.innerWidth < 1280 || cores <= 6 || mem <= 4) { tier = "high"; cap = 760000; tierDPR = 1.75; }
-    if (window.innerWidth < 820 || cores <= 4 || mem <= 3) { tier = "balanced"; cap = 560000; tierDPR = 1.5; }
-    if (window.innerWidth < 480 || cores <= 2 || mem <= 2 || saveData) { tier = "lite"; cap = 380000; tierDPR = 1.25; }
+    /* v20: denser caps — scroll journey draws far more particles;
+       the fps watchdog still protects weak GPUs invisibly */
+    var tier = "ultra", cap = 1320000, tierDPR = 2;
+    if (!fine || window.innerWidth < 1280 || cores <= 6 || mem <= 4) { tier = "high"; cap = 980000; tierDPR = 1.75; }
+    if (window.innerWidth < 820 || cores <= 4 || mem <= 3) { tier = "balanced"; cap = 700000; tierDPR = 1.5; }
+    if (window.innerWidth < 480 || cores <= 2 || mem <= 2 || saveData) { tier = "lite"; cap = 460000; tierDPR = 1.25; }
     var tierScale = 1;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, tierDPR));
     var count = Math.min(fullCount, cap);
@@ -614,6 +616,7 @@
       uShock: { value: new THREE.Vector4(0, 0, -10, 0) },
       uPhotoA: { value: 1 },
       uPhotoB: { value: 0 },
+      uPartVis: { value: 0 },
       uHover: { value: 0 },
       uViewport: { value: new THREE.Vector2(1, 1) },
       uPR: { value: Math.min(window.devicePixelRatio || 1, tierDPR) }
@@ -660,8 +663,18 @@
         "varying float vSoft;",
         "varying float vIntro;",
         "varying float vLocal;",
+        "varying vec2 vVel;",
+        "varying float vStretch;",
         "void main(){",
-        "  float m = smoothstep(0.0, 1.0, uMorph);",
+        /* v20 staggered morph: each particle starts on its own delay —
+           seed jitter + a diagonal wave sweep across the portrait, so
+           the journey ripples through the body instead of lerping as
+           one rigid sheet. Exact 0/1 at both rest states. */
+        "  float sweep = clamp(0.5 + (position.x * 0.16 - position.y * 0.13), 0.0, 1.0);",
+        "  float delay = aSeed * 0.26 + sweep * 0.20;",
+        "  float mRaw = clamp((uMorph - delay) / 0.54, 0.0, 1.0);",
+        "  float m = mRaw * mRaw * (3.0 - 2.0 * mRaw);",
+        "  float mVel = 6.0 * mRaw * (1.0 - mRaw) / 0.54;", /* morph speed 0..~2.8 */
         "  vShade = mix(aShade, aShadeB, m);",
         "  vColor = mix(mix(aColor, aColorMip, uMipMix), mix(aColorB, aColorBMip, uMipMix), m);",
         "  vIntro = max(uIntro, uFinal);",
@@ -684,11 +697,34 @@
         "  p.z += (seed2 - 0.5) * drift * 0.22;",
         /* gentle breathing wave through the depth */
         "  p.z += sin(uTime * 1.309 + p.x * 1.4 + p.y * 1.1) * 0.006;",
-        /* scroll scatter: drift outward + dissolve (bell curve over journey) */
+        /* scroll scatter v20: layered fluid journey, not a radial puff —
+           (1) outward drift, (2) analytic curl-noise flow field each
+           particle rides at its own phase, (3) a slow vortex swirl
+           around the portrait centre, (4) depth layers (z spread by
+           seed) so near/far particles parallax against each other. */
         "  float ang = aSeed * 6.2831;",
         "  vec3 dir = vec3(cos(ang), sin(ang) * 0.7 + 0.35, (aSeed - 0.5) * 1.6);",
-        "  p += dir * uScatter * (0.32 + aSeed * 1.25);",
-        "  p.y += uScatter * uScatter * (0.25 + aSeed * 0.7);",
+        "  p += dir * uScatter * (0.30 + aSeed * 1.15);",
+        "  p.y += uScatter * uScatter * (0.22 + aSeed * 0.62);",
+        "  float sc = min(uScatter, 1.15);",
+        "  float ph = aSeed * 6.2831;",
+        "  vec2 cp = p.xy * 1.35 + vec2(ph * 0.37, ph * 0.61);",
+        "  float tt = uTime * 0.55;",
+        "  vec2 curl = vec2(",
+        "    sin(cp.y * 2.1 + tt + ph) + 0.55 * sin(cp.x * 3.7 - tt * 1.3),",
+        "    cos(cp.x * 1.9 - tt * 0.9 + ph) + 0.55 * cos(cp.y * 3.3 + tt * 1.1));",
+        "  p.xy += curl * sc * 0.16;",
+        "  p.z += sin(cp.x * 2.6 + cp.y * 2.2 + tt * 1.4 + ph) * sc * 0.20;",
+        /* vortex: inner particles swirl faster, direction eases with m */
+        "  float rad = length(p.xy) + 0.001;",
+        "  float swirlA = sc * 0.85 * exp(-rad * 0.55) * (0.65 + aSeed * 0.7);",
+        "  float cs = cos(swirlA), sn = sin(swirlA);",
+        "  p.xy = mat2(cs, -sn, sn, cs) * p.xy;",
+        /* depth layers: seed-stratified z, grows through the journey */
+        "  float zLayer = fract(aSeed * 7.31) - 0.5;",
+        "  p.z += zLayer * sc * 1.15;",
+        "  vVel = curl * sc + dir.xy * sc * 0.8;",
+        "  vStretch = clamp(sc * 0.55 + mVel * 0.16, 0.0, 1.0);",
         /* mouse repel, scaled to portrait width (B is narrow/full-body,
            a hero-sized radius would blow a hole through the torso) */
         "  float mScale = mix(1.0, 0.42, m);",
@@ -733,13 +769,22 @@
         "    float throwAmt = fall * (0.17 + min(spd, 2.5) * 0.11) * mScale;",
         "    p.xy += vdir * throwAmt;",
         "    p.xy += vperp * sign(perp) * fall * fall * 0.032 * mScale;",
+        /* v20 fluid swirl: particles curl around the swipe axis like
+           water off a paddle — tangential roll + seed-phase eddy */
+        "    vec2 tang = vec2(-td.y, td.x) / max(length(td), 0.02);",
+        "    float eddy = sin(uTime * 6.0 + aSeed * 6.2831 + age * 9.0);",
+        "    p.xy += tang * fall * fall * (0.045 + 0.03 * eddy) * mScale;",
         "    p.xy += rnd * fall * fall * 0.010 * mScale;",
         "    p.z += fall * 0.06;",
+        "    vVel += vdir * fall * 1.6 + tang * fall * 0.8;",
+        "    vStretch = max(vStretch, clamp(fall * 1.1, 0.0, 1.0));",
         "    vHole = max(vHole, fall);",
         "  }",
         "  float localG = exp(-(dist * dist) / (0.06 * mScale * mScale));",
         "  vLocal = max(vHole, localG * uHover);",
-        "  float introE = smoothstep(0.0, 1.0, max(uIntro, uFinal));",
+        /* intro gathers with the same per-particle stagger */
+        "  float introRaw = clamp((max(uIntro, uFinal) - delay * 0.8) / 0.64, 0.0, 1.0);",
+        "  float introE = introRaw * introRaw * (3.0 - 2.0 * introRaw);",
         "  p = mix(p, aPosIntro, introE);",
         "  vFade = mix(vFade, 1.0, introE);",
         "  vec4 mv = modelViewMatrix * vec4(p, 1.0);",
@@ -747,7 +792,10 @@
            per-frame from subject area / drawn count), shrink in the dust
            fade, never a fat minimum that overlaps neighbours */
         "  float shrink = mix(0.30, 1.0, pow(vFade, 0.65));",
-        "  gl_PointSize = max(uPointPx * 10.0 / -mv.z * shrink * (1.0 + min(uScatter, 1.0) * 0.45), 1.0);",
+        /* velocity size: fast particles swell slightly (motion energy),
+           depth layers attenuate naturally through -mv.z */
+        "  float vSize = 1.0 + min(uScatter, 1.0) * 0.40 + vStretch * 0.35;",
+        "  gl_PointSize = max(uPointPx * 10.0 / -mv.z * shrink * vSize, 1.0);",
         "  gl_Position = projectionMatrix * mv;",
         /* snap formed portraits to the device-pixel grid: one point,
            one pixel, exact tiling like the photo itself */
@@ -769,10 +817,13 @@
         "varying float vIntro;",
         "varying float vSoft;",
         "varying float vLocal;",
+        "varying vec2 vVel;",
+        "varying float vStretch;",
         "uniform float uScatter;",
         "uniform float uIntro;",
         "uniform float uPointPx;",
         "uniform float uHover;",
+        "uniform float uPartVis;",
         "void main(){",
         /* dust dissolve: density thins smoothly (random per-particle
            survival), alpha eases — no rows, stripes or hard edge */
@@ -789,9 +840,21 @@
         "  col = mix(col, vec3(0.07), vIntro);",
         "  col = clamp(mix(col, col * 1.20 + 0.05, vLight * 0.28), 0.0, 1.0);",
         "  float dustA = mix(0.30, 1.0, pow(vFade, 0.7));",
-        "  float pd = length(gl_PointCoord - 0.5);",
-        "  dustA *= mix(1.0, smoothstep(0.5, 0.10, pd) * 0.94 + 0.06, clamp(vSoft, 0.0, 1.0) * 0.9);",
-        "  float vis = max(max(min(uScatter * 1.7, 1.0), uIntro), clamp(vLocal * 1.7, 0.0, 1.0));",
+        /* v20 velocity stretch: point sprite elongates along its motion
+           direction (ellipse mask), so fast particles streak like fluid
+           instead of reading as square pixels */
+        "  vec2 pc = gl_PointCoord - 0.5;",
+        "  float vlen = length(vVel);",
+        "  vec2 vdir2 = vlen > 0.001 ? vVel / vlen : vec2(1.0, 0.0);",
+        "  float along = dot(pc, vdir2) / (1.0 + vStretch * 0.9);",
+        "  float across = dot(pc, vec2(-vdir2.y, vdir2.x)) * (1.0 + vStretch * 0.45);",
+        "  float pd = length(vec2(along, across));",
+        "  float softMix = clamp(max(vSoft, vStretch), 0.0, 1.0);",
+        "  dustA *= mix(1.0, smoothstep(0.5, 0.10, pd) * 0.94 + 0.06, softMix * 0.9);",
+        /* seamless takeover: particle alpha is the exact complement of
+           the photo plane alpha (uPartVis from CPU), same colours — the
+           layer never reads as a separate sheet over the photo */
+        "  float vis = max(max(uPartVis, uIntro), clamp(vLocal * 1.7, 0.0, 1.0));",
         "  float a = dustA * vis * (1.0 - min(uScatter, 1.0) * 0.30);",
         "  if (a < 0.004) discard;",
         "  gl_FragColor = vec4(col, a);",
@@ -847,8 +910,8 @@
       mesh.position.z = -0.03; mesh.renderOrder = 1;
       return mesh;
     }
-    group.add(photoMesh("assets/portrait-a-bw.png?v=19", "assets/portrait-a-color.png?v=19", W, H, 0));
-    group.add(photoMesh("assets/portrait-b-bw.png?v=19", "assets/portrait-b-color.png?v=19", B.W * fitB, B.H * fitB, 1));
+    group.add(photoMesh("assets/portrait-a-bw.png?v=20", "assets/portrait-a-color.png?v=20", W, H, 0));
+    group.add(photoMesh("assets/portrait-b-bw.png?v=20", "assets/portrait-b-color.png?v=20", B.W * fitB, B.H * fitB, 1));
     group.add(points);
     scene.add(group);
 
@@ -972,7 +1035,9 @@
       var pr = uniforms.uPR.value;
       var activity = Math.max(Math.min(uniforms.uScatter.value, 1),
         uniforms.uMouseStr.value, uniforms.uIntro.value);
-      var target = Math.round(subjArea * pr * pr * (0.6 + 1.7 * activity) * tierScale);
+      /* v20: much denser through the scroll journey (activity up to
+         3.2x rest density, capped by tier; watchdog trims if needed) */
+      var target = Math.round(subjArea * pr * pr * (0.6 + 2.6 * activity) * tierScale);
       target = Math.max(160000, Math.min(count, target));
       target = Math.round(target / 4096) * 4096;
       if (Math.abs(target - drawnCount) > count * 0.02) {
@@ -1150,6 +1215,11 @@
          gathers (p 0.78-0.88, fully formed before scatter ends). */
       uniforms.uPhotoA.value = (1 - smooth(0.025, 0.14, journeyP)) * (1 - uniforms.uIntro.value);
       uniforms.uPhotoB.value = smooth(0.78, 0.88, journeyP);
+      /* particles fade in exactly as the photo fades out (complement),
+         so the handover is invisible — one image, two states */
+      uniforms.uPartVis.value = Math.min(1,
+        1 - Math.max(uniforms.uPhotoA.value, uniforms.uPhotoB.value) +
+        Math.min(uniforms.uScatter.value, 1) * 0.35);
       if (touchPos) {
         var force = performance.now() - lastForceTrail > 110;
         if (force) lastForceTrail = performance.now();
