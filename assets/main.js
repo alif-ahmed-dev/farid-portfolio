@@ -723,17 +723,17 @@
         "    float perp = dot(td, vperp);",
         /* anisotropic falloff: long stream along motion, narrow across —
            continuous fluid ribbon, never dotted circles */
-        "    float sigA = (0.20 + min(spd, 2.5) * 0.07) * mScale;",
-        "    float sigP = 0.085 * mScale;",
+        "    float sigA = (0.26 + min(spd, 2.5) * 0.10) * mScale;",
+        "    float sigP = 0.135 * mScale;",
         "    float g = exp(-(along * along) / (sigA * sigA) - (perp * perp) / (sigP * sigP));",
         /* fast attack, long glide home with slight overshoot settle */
-        "    float life = (1.0 - exp(-age * 9.0)) * exp(-age * 2.3);",
+        "    float life = (1.0 - exp(-age * 9.0)) * exp(-age * 1.85);",
         "    float fall = g * life;",
-        "    float throwAmt = fall * (0.085 + min(spd, 2.5) * 0.06) * mScale;",
+        "    float throwAmt = fall * (0.17 + min(spd, 2.5) * 0.11) * mScale;",
         "    p.xy += vdir * throwAmt;",
-        "    p.xy += vperp * sign(perp) * fall * fall * 0.012 * mScale;",
-        "    p.xy += rnd * fall * fall * 0.004 * mScale;",
-        "    p.z += fall * 0.03;",
+        "    p.xy += vperp * sign(perp) * fall * fall * 0.032 * mScale;",
+        "    p.xy += rnd * fall * fall * 0.010 * mScale;",
+        "    p.z += fall * 0.06;",
         "    vHole = max(vHole, fall);",
         "  }",
         "  float localG = exp(-(dist * dist) / (0.06 * mScale * mScale));",
@@ -771,6 +771,7 @@
         "uniform float uScatter;",
         "uniform float uIntro;",
         "uniform float uPointPx;",
+        "uniform float uHover;",
         "void main(){",
         /* dust dissolve: density thins smoothly (random per-particle
            survival), alpha eases — no rows, stripes or hard edge */
@@ -781,9 +782,9 @@
            0.72 light end turned every highlight gray */
         "  float lumC = dot(vColor, vec3(0.2126, 0.7152, 0.0722));",
         "  vec3 bw = mix(vec3(0.88), vec3(0.045), pow(1.0 - lumC, 1.08));",
-        /* v16: colour is LOCAL only — a small pool around the cursor;
-           the rest of the portrait never changes */
-        "  vec3 col = mix(bw, vColor, clamp(vLocal * 1.5, 0.0, 1.0));",
+        /* v17: WHOLE portrait turns colourful on hover (smooth uHover
+           fade); displacement stays local near the cursor */
+        "  vec3 col = mix(bw, vColor, clamp(max(uHover, vLocal * 1.5), 0.0, 1.0));",
         "  col = mix(col, vec3(0.07), vIntro);",
         "  col = clamp(mix(col, col * 1.20 + 0.05, vLight * 0.28), 0.0, 1.0);",
         "  float dustA = mix(0.30, 1.0, pow(vFade, 0.7));",
@@ -811,22 +812,29 @@
       var m = new THREE.ShaderMaterial({
         uniforms: { uBw: { value: bwT }, uCol: { value: colT },
           uHover: uniforms.uHover, uMouse: uniforms.uMouse,
-          uPhoto: uniforms.uPhoto, uSize: { value: new THREE.Vector2(w, h) },
+          uPhoto: uniforms.uPhoto, uTime: uniforms.uTime, uMouseVel: uniforms.uMouseVel, uSize: { value: new THREE.Vector2(w, h) },
           uMorph: uniforms.uMorph, uWhich: { value: which } },
         transparent: true, depthWrite: false, depthTest: false,
         vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
         fragmentShader: [
           "uniform sampler2D uBw; uniform sampler2D uCol;",
-          "uniform float uHover; uniform vec2 uMouse; uniform vec2 uSize; uniform float uPhoto; uniform float uMorph; uniform float uWhich;",
+          "uniform float uHover; uniform vec2 uMouse; uniform vec2 uSize; uniform float uPhoto; uniform float uMorph; uniform float uWhich; uniform float uTime; uniform vec2 uMouseVel;",
           "varying vec2 vUv;",
           "void main(){",
-          "  vec4 bw = texture2D(uBw, vUv);",
-          "  vec4 col = texture2D(uCol, vUv);",
-          "  vec2 lp = (vUv - 0.5) * uSize;",
+          "  vec2 lp0 = (vUv - 0.5) * uSize;",
           "  float ms = mix(1.0, 0.42, uMorph);",
-          "  vec2 md = lp - uMouse;",
-          "  float pool = exp(-dot(md, md) / (0.11 * ms * ms)) * uHover;",
-          "  vec4 c = mix(bw, col, clamp(pool * 1.25, 0.0, 1.0));",
+          "  vec2 md = lp0 - uMouse;",
+          "  float mdist = length(md);",
+          /* v17 local fluid wave: visible ripple + drag smear near cursor
+             only; rest of photo untouched and perfectly clear */
+          "  float fall = exp(-dot(md, md) / (0.10 * ms * ms)) * uHover;",
+          "  float wave = sin(mdist * 26.0 / ms - uTime * 7.0) * fall;",
+          "  vec2 dir = mdist > 0.001 ? md / mdist : vec2(0.0);",
+          "  vec2 wuv = vUv + (dir * wave * 0.011 - uMouseVel * fall * 0.010) / vec2(uSize.x / uSize.y, 1.0);",
+          "  vec4 bw = texture2D(uBw, wuv);",
+          "  vec4 col = texture2D(uCol, wuv);",
+          /* v17: whole portrait colourful on hover, smooth fade */
+          "  vec4 c = mix(bw, col, clamp(uHover, 0.0, 1.0));",
           "  float fadeH = mix(0.19, 0.24, uWhich);",
           "  float fade = smoothstep(0.0, fadeH, vUv.y);",
           "  float side = mix(1.0 - uMorph, uMorph, uWhich);",
@@ -838,8 +846,8 @@
       mesh.position.z = -0.03; mesh.renderOrder = 1;
       return mesh;
     }
-    group.add(photoMesh("assets/portrait-a-bw.png", "assets/portrait-a-color.png", W, H, 0));
-    group.add(photoMesh("assets/portrait-b-bw.png", "assets/portrait-b-color.png", B.W * fitB, B.H * fitB, 1));
+    group.add(photoMesh("assets/portrait-a-bw.png?v=17", "assets/portrait-a-color.png?v=17", W, H, 0));
+    group.add(photoMesh("assets/portrait-b-bw.png?v=17", "assets/portrait-b-color.png?v=17", B.W * fitB, B.H * fitB, 1));
     group.add(points);
     scene.add(group);
 
@@ -872,15 +880,15 @@
       var zone;
       if (vw > 640) {
         zone = {
-          x0: vw * (vw > 1280 ? 0.53 : vw > 1024 ? 0.56 : 0.58), x1: vw * 0.945,
+          x0: vw * (vw > 1280 ? 0.46 : vw > 1024 ? 0.49 : 0.50), x1: vw * 0.97,
           y0: metaR.bottom - heroR.top + 18,
-          y1: h1R.bottom - heroR.top
+          y1: h1R.bottom - heroR.top + vh * 0.06
         };
       } else {
         zone = {
-          x0: vw * 0.09, x1: vw * 0.91,
-          y0: 92,
-          y1: metaR.top - heroR.top - 24
+          x0: vw * 0.03, x1: vw * 0.97,
+          y0: 82,
+          y1: metaR.top - heroR.top - 8
         };
       }
       var zoneW = Math.max(zone.x1 - zone.x0, 80);
@@ -936,7 +944,7 @@
       }
       /* damped journey progress: scatter/morph glide with the scroll
          (Lenis already eases scrollY; this removes any residual step) */
-      if (dispP < 0) dispP = p;
+      if (dispP < 0 || Math.abs(p - dispP) > 0.35) dispP = p; /* jump-scroll: snap, portrait never glides over footer/CTA */
       dispP += (p - dispP) * (1 - Math.exp(-(dt || 0.016) * 13));
       if (Math.abs(p - dispP) < 0.0004) dispP = p;
       p = dispP;
@@ -1131,7 +1139,7 @@
       /* head repel glides to the cursor instead of jumping per event */
       uniforms.uMouse.value.lerp(targetMouse, damp(18));
       /* hover presence (stationary cursor keeps the colour pool) */
-      uniforms.uHover.value += (colorTarget - uniforms.uHover.value) * damp(7);
+      uniforms.uHover.value += (colorTarget - uniforms.uHover.value) * damp(4.5);
       var portraitCy = journey(dt);
       /* v16 root-cause fix: the photo plane NEVER hides for hover.
          It only fades for the scroll scatter / intro morph, so the
@@ -1152,6 +1160,12 @@
       /* pause GPU work when portrait is far offscreen (footer etc.) */
       if (portraitCy > -vh * 0.75 && portraitCy < vh * 1.75) {
         renderer.render(scene, camera);
+        window.__fhCleared = false;
+      } else if (!window.__fhCleared) {
+        /* v17: clear stale frame — otherwise last portrait frame stays
+           frozen over CTA/footer after fast scroll past About */
+        renderer.clear();
+        window.__fhCleared = true;
       }
     }
     requestAnimationFrame(frame);
