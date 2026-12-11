@@ -406,6 +406,10 @@
   function initGL(cv) {
     document.body.classList.add("gl-on");
     var renderer = new THREE.WebGLRenderer({ canvas: cv, alpha: true, antialias: false, powerPreference: "high-performance" });
+    /* v24: explicit transparent clear — renderer.clear() on a canvas
+       that has never rendered (reload restored at page bottom, portrait
+       offscreen) painted opaque black over the whole page */
+    renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     var scene = new THREE.Scene();
     var camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
@@ -969,8 +973,8 @@
       mesh.position.z = -0.03; mesh.renderOrder = 1;
       return mesh;
     }
-    group.add(photoMesh("assets/portrait-a-bw.png?v=23", "assets/portrait-a-color.png?v=23", W, H, 0));
-    group.add(photoMesh("assets/portrait-b-bw.png?v=23", "assets/portrait-b-color.png?v=23", B.W * fitB, B.H * fitB, 1));
+    group.add(photoMesh("assets/portrait-a-bw.png?v=24", "assets/portrait-a-color.png?v=24", W, H, 0));
+    group.add(photoMesh("assets/portrait-b-bw.png?v=24", "assets/portrait-b-color.png?v=24", B.W * fitB, B.H * fitB, 1));
     group.add(points);
     scene.add(group);
 
@@ -1322,12 +1326,18 @@
       group.rotation.x = (Math.sin(t * 0.19) * 0.009 - smy * 0.03) * sway;
       /* pause GPU work when portrait is far offscreen (footer etc.) */
       if (portraitCy > -vh * 0.75 && portraitCy < vh * 1.75) {
+        if (cv.style.visibility === "hidden") cv.style.visibility = "";
         renderer.render(scene, camera);
         window.__fhCleared = false;
       } else if (!window.__fhCleared) {
         /* v17: clear stale frame — otherwise last portrait frame stays
-           frozen over CTA/footer after fast scroll past About */
+           frozen over CTA/footer after fast scroll past About.
+           v24: also hide the canvas outright while offscreen — a
+           clear-only canvas (reload restored at the bottom, portrait
+           never rendered yet) composited as opaque black fullscreen
+           on every device. Hidden canvas can never cover the page. */
         renderer.clear();
+        cv.style.visibility = "hidden";
         window.__fhCleared = true;
       }
     }
