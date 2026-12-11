@@ -213,9 +213,21 @@
     });
   }
 
+  /* touch parity for magnetic elements: press pulls/scales, release springs */
+  if (!fine && !reduced) {
+    document.querySelectorAll("nav.main a, .logo, .btn").forEach(function (el) {
+      el.addEventListener("touchstart", function () {
+        if (window.gsap) gsap.to(el, { scale: 0.94, duration: 0.18, ease: "power3.out" });
+      }, { passive: true });
+      el.addEventListener("touchend", function () {
+        if (window.gsap) gsap.to(el, { scale: 1, duration: 0.7, ease: "elastic.out(1,0.35)" });
+      }, { passive: true });
+    });
+  }
+
   /* ---------- work list floating preview ---------- */
   var preview = document.getElementById("work-preview");
-  if (preview && fine && !reduced) {
+  if (preview && !reduced) {
     var px = 0, py = 0, ptx = 0, pty = 0, pvOn = false;
     window.addEventListener("mousemove", function (e) { ptx = e.clientX; pty = e.clientY; }, { passive: true });
     (function ploop() {
@@ -224,6 +236,18 @@
       requestAnimationFrame(ploop);
     })();
     document.querySelectorAll(".work-row[data-pv]").forEach(function (row) {
+      /* touch parity: press-and-hold a row shows its preview panel */
+      row.addEventListener("touchstart", function (e) {
+        var t = e.touches[0];
+        ptx = t.clientX; pty = t.clientY - 90;
+        preview.querySelectorAll(".pv").forEach(function (p) { p.classList.remove("on"); });
+        var target = preview.querySelector('[data-pv-panel="' + row.getAttribute("data-pv") + '"]');
+        if (target) target.classList.add("on");
+        preview.classList.add("on"); pvOn = true;
+      }, { passive: true });
+      row.addEventListener("touchend", function () {
+        setTimeout(function () { preview.classList.remove("on"); pvOn = false; }, 450);
+      }, { passive: true });
       row.addEventListener("mouseenter", function () {
         preview.querySelectorAll(".pv").forEach(function (p) { p.classList.remove("on"); });
         var target = preview.querySelector('[data-pv-panel="' + row.getAttribute("data-pv") + '"]');
@@ -306,6 +330,13 @@
     });
   }
 
+  document.querySelectorAll("[data-top]").forEach(function (a) {
+    a.addEventListener("click", function (e) {
+      e.preventDefault();
+      if (lenis) lenis.scrollTo(0); else window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  });
+
   /* ---------- mobile menu ---------- */
   var burger = document.querySelector(".burger");
   var menu = document.querySelector(".mobile-menu");
@@ -353,7 +384,9 @@
     if (canvas) canvas.remove();
   }
   if (canvas && window.THREE && window.FARID_POINTS && !reduced) {
-    try { initGL(canvas); } catch (e) { glFallback(); }
+    var startGL = function () { try { initGL(canvas); } catch (e) { glFallback(); } };
+    if (window.requestIdleCallback) requestIdleCallback(startGL, { timeout: 900 });
+    else setTimeout(startGL, 60);
   } else if (canvas) {
     glFallback();
   }
@@ -361,7 +394,7 @@
   function initGL(cv) {
     document.body.classList.add("gl-on");
     var renderer = new THREE.WebGLRenderer({ canvas: cv, alpha: true, antialias: false, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     var scene = new THREE.Scene();
     var camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
     camera.position.set(0, 0, 10);
@@ -370,50 +403,84 @@
        Two target states: A = hero portrait, B = second portrait that the
        particles gather into further down the page (About slot). If B data
        is absent, B mirrors A so the system still runs. */
-    function decode(b64, aspect) {
+    function decode(b64, aspect, grid) {
+      /* v13 exact format: 1-bit grid mask + RGB888 per kept cell.
+         Positions are implicit cell centres (zero jitter); shade is
+         derived from true luminance, seed from a deterministic hash —
+         so 800k-1.2M points stay ~3 B/pt on the wire. */
       var raw = atob(b64);
-      var count = raw.length / 8; /* x16, y16, shade8, seed8, rgb565 */
+      var gw = grid[0], gh = grid[1];
+      var maskBytes = Math.ceil(gw * gh / 8);
+      var count = (raw.length - maskBytes) / 3;
       var W = 4.6, H = W / aspect;
       var pos = new Float32Array(count * 3);
       var shade = new Float32Array(count);
       var seed = new Float32Array(count);
       var color = new Float32Array(count * 3);
-      for (var i = 0; i < count; i++) {
-        var x = ((raw.charCodeAt(i * 8) << 8) | raw.charCodeAt(i * 8 + 1)) / 65535;
-        var y = ((raw.charCodeAt(i * 8 + 2) << 8) | raw.charCodeAt(i * 8 + 3)) / 65535;
-        var sh = raw.charCodeAt(i * 8 + 4) / 255;
-        var c565 = (raw.charCodeAt(i * 8 + 6) << 8) | raw.charCodeAt(i * 8 + 7);
-        color[i * 3] = ((c565 >> 11) & 31) / 31;
-        color[i * 3 + 1] = ((c565 >> 5) & 63) / 63;
-        color[i * 3 + 2] = (c565 & 31) / 31;
-        pos[i * 3] = (x - 0.5) * W;
-        pos[i * 3 + 1] = (0.5 - y) * H;
-        pos[i * 3 + 2] = (sh - 0.45) * 0.24; /* darker = closer */
-        shade[i] = sh;
-        seed[i] = raw.charCodeAt(i * 8 + 5) / 255;
+      var n = 0;
+      for (var cell = 0; cell < gw * gh; cell++) {
+        var byte = raw.charCodeAt(cell >> 3);
+        if (!byte) { cell += 7 - (cell & 7); continue; } /* skip empty runs */
+        if (!(byte & (128 >> (cell & 7)))) continue;
+        var gx = cell % gw, gy = (cell / gw) | 0;
+        var o = maskBytes + n * 3;
+        var r = raw.charCodeAt(o) / 255;
+        var g = raw.charCodeAt(o + 1) / 255;
+        var b = raw.charCodeAt(o + 2) / 255;
+        var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        var sh = Math.pow(1 - lum, 0.90); /* v8 medium B&W tone */
+        pos[n * 3] = ((gx + 0.5) / gw - 0.5) * W;
+        pos[n * 3 + 1] = (0.5 - (gy + 0.5) / gh) * H;
+        pos[n * 3 + 2] = (sh - 0.45) * 0.06; /* whisper of depth, no xy shift */
+        shade[n] = sh;
+        seed[n] = ((n * 2654435761) >>> 8) / 16777216;
+        color[n * 3] = r; color[n * 3 + 1] = g; color[n * 3 + 2] = b;
+        n++;
       }
-      return { pos: pos, shade: shade, seed: seed, color: color, count: count, W: W, H: H };
+      return { pos: pos, shade: shade, seed: seed, color: color, count: count, W: W, H: H, gw: gw, gh: gh };
     }
     var aspectA = window.FARID_POINTS_ASPECT || 1;
-    var A = decode(window.FARID_POINTS, aspectA);
+    var A = decode(window.FARID_POINTS, aspectA, window.FARID_POINTS_GRID);
     var aspectB = window.FARID_POINTS_B_ASPECT || aspectA;
     var B = window.FARID_POINTS_B
-      ? decode(window.FARID_POINTS_B, aspectB)
+      ? decode(window.FARID_POINTS_B, aspectB, window.FARID_POINTS_B_GRID)
       : A;
-    /* Render at the denser portrait's count (v9 pixel-accurate detail:
-       A ~310k, B ~346k) so neither face is stride-thinned. The sparser
-       set is stride-sampled up with a sub-point spiral offset on repeats
-       so duplicates fill detail instead of stacking alpha. */
-    var count = Math.max(A.count, B.count);
+    /* v13 near-photo fidelity: A ~802k, B ~1.20M exact grid points.
+       Desktop GPU renders the full denser count; mobile / low-power
+       stride-thins to a cap so fps stays smooth (point size grows to
+       match the thinned spacing, so coverage never gaps). */
+    var fullCount = Math.max(A.count, B.count);
+    var cores = navigator.hardwareConcurrency || 4;
+    var mem = navigator.deviceMemory || 4;
+    var cap = fullCount;
+    if (!fine || window.innerWidth < 1024 || cores <= 4 || mem <= 2) cap = 560000;
+    if (window.innerWidth < 640 || cores <= 2 || mem <= 1) cap = 460000;
+    var count = Math.min(fullCount, cap);
+    var thinScale = Math.sqrt(fullCount / count);
+    /* Uniform hash thinning: stride sampling left banded grain on
+       mobile; hash selection keeps even density at any cap. */
+    function pick(set, want) {
+      var idx = new Int32Array(want);
+      if (want >= set.count) {
+        for (var q = 0; q < want; q++) idx[q] = Math.floor(q * set.count / want) % set.count;
+        return idx;
+      }
+      var ratio = want / set.count, filled = 0;
+      for (var q2 = 0; q2 < set.count && filled < want; q2++) {
+        if (((q2 * 2654435761) >>> 8) / 16777216 < ratio) idx[filled++] = q2;
+      }
+      while (filled < want) idx[filled] = idx[filled - 1], filled++;
+      return idx;
+    }
+    var pickA = pick(A, count), pickB = pick(B, count);
     var posA = new Float32Array(count * 3);
     var shadeA = new Float32Array(count);
     var seedA = new Float32Array(count);
     var colorA = new Float32Array(count * 3);
     for (var i2 = 0; i2 < count; i2++) {
-      var ai = Math.floor(i2 * A.count / count) % A.count;
-      var h1 = Math.sin(i2 * 127.1) * 43758.5453, h2 = Math.sin(i2 * 311.7) * 12543.123;
-      posA[i2 * 3] = A.pos[ai * 3] + ((h1 - Math.floor(h1)) - 0.5) * 0.005;
-      posA[i2 * 3 + 1] = A.pos[ai * 3 + 1] + ((h2 - Math.floor(h2)) - 0.5) * 0.005;
+      var ai = pickA[i2];
+      posA[i2 * 3] = A.pos[ai * 3];
+      posA[i2 * 3 + 1] = A.pos[ai * 3 + 1];
       posA[i2 * 3 + 2] = A.pos[ai * 3 + 2];
       shadeA[i2] = A.shade[ai];
       seedA[i2] = A.seed[ai];
@@ -428,7 +495,7 @@
        over the whole portrait — sequential sampling would truncate it. */
     var fitB = Math.min(A.W / B.W, A.H / B.H);
     for (var j = 0; j < count; j++) {
-      var bj = Math.floor(j * B.count / count) % B.count;
+      var bj = pickB[j];
       posB[j * 3] = B.pos[bj * 3] * fitB;
       posB[j * 3 + 1] = B.pos[bj * 3 + 1] * fitB;
       posB[j * 3 + 2] = B.pos[bj * 3 + 2];
@@ -455,14 +522,15 @@
       /* cursor trail: last 16 positions (x, y, birthTime, speed) +
          velocities — particles along the cursor path scatter, then
          spring back as each trail point decays (~1s) */
-      uTrail: { value: Array.from({ length: 24 }, function () { return new THREE.Vector4(99, 99, -10, 0); }) },
-      uTrailVel: { value: Array.from({ length: 24 }, function () { return new THREE.Vector2(0, 0); }) },
+      uTrailOn: { value: 0 },
+      uTrail: { value: Array.from({ length: 16 }, function () { return new THREE.Vector4(99, 99, -10, 0); }) },
+      uTrailVel: { value: Array.from({ length: 16 }, function () { return new THREE.Vector2(0, 0); }) },
       uScatter: { value: 0 },
       uColorMix: { value: 0 },
       uMorph: { value: 0 },
-      uSize: { value: 19 },
+      uPointPx: { value: 1.5 },
       uHalfH: { value: H / 2 },
-      uPR: { value: Math.min(window.devicePixelRatio || 1, 1.5) }
+      uPR: { value: Math.min(window.devicePixelRatio || 1, 2) }
     };
     var mat = new THREE.ShaderMaterial({
       uniforms: uniforms,
@@ -479,11 +547,12 @@
         "uniform vec2 uMouse;",
         "uniform vec2 uMouseVel;",
         "uniform float uMouseStr;",
-        "uniform vec4 uTrail[24];",
-        "uniform vec2 uTrailVel[24];",
+        "uniform vec4 uTrail[16];",
+        "uniform float uTrailOn;",
+        "uniform vec2 uTrailVel[16];",
         "uniform float uScatter;",
         "uniform float uMorph;",
-        "uniform float uSize;",
+        "uniform float uPointPx;",
         "uniform float uHalfH;",
         "uniform float uPR;",
         "varying float vShade;",
@@ -531,7 +600,8 @@
            cursor leaves. Radius scales with morph like the head repel. */
         "  vHole = 0.0;",
         "  vec2 rnd = vec2(cos(aSeed * 6.2831), sin(aSeed * 6.2831));",
-        "  for (int i = 0; i < 24; i++) {",
+        "  for (int i = 0; i < 16; i++) {",
+        "    if (uTrailOn < 0.5) break;",
         "    vec4 tp = uTrail[i];",
         "    float age = uTime - tp.z;",
         /* longer, softer life: displacement grows in, then melts back */
@@ -556,9 +626,9 @@
         "    vHole = max(vHole, fall);",
         "  }",
         "  vec4 mv = modelViewMatrix * vec4(p, 1.0);",
-        /* v9: ~2x points, so points shrink (detail resolves, no mush) */
-        "  float size = uSize * 0.64 * (0.66 + vShade * 0.34) * uPR;",
-        "  gl_PointSize = size / -mv.z;",
+        /* v13: point = exactly one grid cell on screen (uPointPx set
+           per-frame from box width / grid), so pixels tile seamlessly */
+        "  gl_PointSize = max(uPointPx * 10.0 / -mv.z, 1.85);",
         "  gl_Position = projectionMatrix * mv;",
         "}"
       ].join("\n"),
@@ -569,10 +639,10 @@
         "varying float vHole;",
         "uniform float uScatter;",
         "uniform float uColorMix;",
+        "uniform float uPointPx;",
         "void main(){",
-        "  vec2 uv = gl_PointCoord - 0.5;",
-        "  float d = length(uv);",
-        "  float alpha = smoothstep(0.5, 0.43, d);",
+        /* square pixel, hard edge: tiles like the photo, no round gaps */
+        "  float alpha = 1.0;",
         /* v8 MEDIUM ramp: between v6 solid black and v7 washed 0.16 —
            darkest 0.07 (near-black only in deepest shadow), light end
            0.72, linear shade so midtones keep presence. */
@@ -580,7 +650,7 @@
         /* v12: the SAME particles carry true sampled RGB; hover mixes
            B&W -> color in place, dispersion continues while colored */
         "  vec3 col = mix(bw, vColor, uColorMix);",
-        "  float a = alpha * (0.86 + vShade * 0.14) * vFade * (1.0 - uScatter * 0.55) * (1.0 - vHole * 0.20);",
+        "  float a = alpha * vFade * (1.0 - uScatter * 0.55) * (1.0 - vHole * 0.20);",
         "  if (a < 0.004) discard;",
         "  gl_FragColor = vec4(col, a);",
         "}"
@@ -600,6 +670,12 @@
     var hero = document.querySelector(".hero");
     var slot = document.getElementById("morph-slot");
     var heroBox = { cx: 0, cyDoc: 0, w: 600 };
+    var slotBox = null;
+    function docPos(el) {
+      var x = 0, y = 0;
+      while (el) { x += el.offsetLeft; y += el.offsetTop; el = el.offsetParent; }
+      return { x: x, y: y };
+    }
     var vw = 1, vh = 1, wpp = 0.01;
     function layout() {
       vw = window.innerWidth; vh = window.innerHeight;
@@ -634,6 +710,12 @@
         cyDoc: heroR.top + sy + zone.y0 + (boxW / aspectA) / 2,
         w: boxW
       };
+      if (slot) {
+        var img0 = slot.querySelector("img") || slot;
+        var dp = docPos(img0);
+        slotBox = { cx: dp.x + img0.offsetWidth / 2, topDoc: dp.y,
+                    w: img0.offsetWidth, h: img0.offsetHeight };
+      }
     }
     layout();
     window.addEventListener("resize", function () { layout(); });
@@ -654,18 +736,17 @@
       var sy = window.scrollY || 0;
       var p;
       var slotCx = heroBox.cx, slotCy = heroBox.cyDoc - sy, slotW = heroBox.w;
-      if (slot) {
-        var img = slot.querySelector("img") || slot;
-        var r = img.getBoundingClientRect();
-        /* B is tall/full-body and fitted inside A's box in the shader, so
-           its on-screen height = boxW / aspectA and width = height*aspectB.
-           Pick the largest height the slot + viewport allow. */
-        var wantH = Math.min(r.height, r.width / aspectB, vh * 0.9);
-        slotCx = r.left + r.width / 2;
-        slotCy = r.top + r.height - wantH / 2;
+      if (slot && slotBox) {
+        /* B tall/full-body fitted inside A's box: on-screen height =
+           boxW/aspectA. Largest height slot + viewport allow. */
+        var wantH = Math.min(slotBox.h, slotBox.w / aspectB, vh * 0.92);
+        slotCx = slotBox.cx;
+        slotCy = slotBox.topDoc - sy + slotBox.h - wantH / 2;
         slotW = wantH * aspectA;
-        var slotDocCy = slotCy + sy;
-        var endScroll = Math.max(slotDocCy - vh * 0.52, 1);
+        /* B fully formed exactly when the About frame is in view:
+           journey ends when slot top reaches 12% of viewport height
+           (was: slot centre at 52% — half the portrait already past). */
+        var endScroll = Math.max(slotBox.topDoc - vh * 0.12, 1);
         p = clamp01(sy / endScroll);
       } else {
         p = clamp01(sy / (vh * 0.72));
@@ -673,7 +754,7 @@
       /* damped journey progress: scatter/morph glide with the scroll
          (Lenis already eases scrollY; this removes any residual step) */
       if (dispP < 0) dispP = p;
-      dispP += (p - dispP) * (1 - Math.exp(-(dt || 0.016) * 9));
+      dispP += (p - dispP) * (1 - Math.exp(-(dt || 0.016) * 13));
       if (Math.abs(p - dispP) < 0.0004) dispP = p;
       p = dispP;
       var e = smooth(0, 1, p);
@@ -683,11 +764,16 @@
       var boxW = heroBox.w + (slotW - heroBox.w) * e;
       group.scale.setScalar((boxW * wpp) / W);
       group.position.set((cx - vw / 2) * wpp, (vh / 2 - cy) * wpp, 0);
-      uniforms.uSize.value = Math.max(11, Math.min(22, 20.5 * (boxW / 620)));
-      var bell = Math.pow(Math.sin(Math.PI * p), 1.25);
+      var bell = Math.pow(Math.sin(Math.PI * Math.min(p / 0.88, 1)), 1.25);
       uniforms.uScatter.value = Math.min(1.35, bell * (1 + scrollVelBoost));
-      uniforms.uMorph.value = smooth(0.3, 0.92, p);
-      return p;
+      uniforms.uMorph.value = smooth(0.22, 0.82, p);
+      /* exact cell size on screen: A spacing boxW/gwA, B spacing from
+         its fitted width; thinned renders scale up to keep coverage */
+      var spA = boxW / A.gw;
+      var spB = boxW * (B.W * fitB / W) / B.gw;
+      var mS = smooth(0.0, 1.0, uniforms.uMorph.value);
+      uniforms.uPointPx.value = (spA + (spB - spA) * mS) * thinScale * uniforms.uPR.value * 1.32;
+      return cy;
     }
 
     var mx = 0, my = 0, smx = 0, smy = 0;
@@ -697,7 +783,7 @@
     var colorTarget = 0;
     var targetMouse = new THREE.Vector2(99, 99);
     var tmpV = new THREE.Vector3(), tmpDir = new THREE.Vector3();
-    function pointerMove(clientX, clientY) {
+    function pointerMove(clientX, clientY, forceTrail) {
       mx = (clientX / window.innerWidth - 0.5) * 2;
       my = (clientY / window.innerHeight - 0.5) * 2;
       var ndcX = (clientX / window.innerWidth) * 2 - 1;
@@ -717,7 +803,7 @@
       /* record pointer path for dispersion trail (mouse + touch;
          reduced-motion never inits GL at all) */
       var tNow = clockT.getElapsedTime();
-      if (!lastTrail || Math.hypot(lx - lastTrail.x, ly - lastTrail.y) > 0.032) {
+      if (forceTrail || !lastTrail || Math.hypot(lx - lastTrail.x, ly - lastTrail.y) > 0.032) {
         var spd = lastTrail
           ? Math.min(Math.hypot(lx - lastTrail.x, ly - lastTrail.y) / Math.max(tNow - lastTrail.t, 0.008), 6)
           : 0;
@@ -725,7 +811,7 @@
         uniforms.uTrailVel.value[trailIdx].set(
           lastTrail ? Math.max(-1.4, Math.min(1.4, (lx - lastTrail.x) * 2.2)) : 0,
           lastTrail ? Math.max(-1.4, Math.min(1.4, (ly - lastTrail.y) * 2.2)) : 0);
-        trailIdx = (trailIdx + 1) % 24;
+        trailIdx = (trailIdx + 1) % 16;
         lastTrail = { x: lx, y: ly, t: tNow };
       }
       prevHit = { x: lx, y: ly };
@@ -746,19 +832,28 @@
     /* touch: finger drag disperses along its path, release reforms.
        Passive listeners + no preventDefault — page scroll stays native;
        dispersion simply follows the touch point during scroll/drag. */
+    /* Touch state is re-applied every frame while the finger is down:
+       stationary hold keeps color + dispersion alive, scroll-drag keeps
+       working even when the browser stops sending touchmove (native
+       scroll takeover / touchcancel), because the finger's last screen
+       position is re-projected onto the moving portrait each frame. */
+    var touchPos = null, lastForceTrail = 0;
     function onTouch(e) {
-      if (e.touches && e.touches[0]) pointerMove(e.touches[0].clientX, e.touches[0].clientY);
+      if (e.touches && e.touches[0]) {
+        touchPos = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        pointerMove(touchPos.x, touchPos.y, true);
+      }
     }
     window.addEventListener("touchstart", onTouch, { passive: true });
     window.addEventListener("touchmove", onTouch, { passive: true });
     window.addEventListener("touchend", function () {
+      touchPos = null;
       lastMouseT = 0; /* head repel releases; trail decays -> reform */
       colorTarget = 0;
       prevHit = null; lastTrail = null;
     }, { passive: true });
-    window.addEventListener("touchcancel", function () {
-      lastMouseT = 0; colorTarget = 0; prevHit = null; lastTrail = null;
-    }, { passive: true });
+    /* touchcancel = browser took the gesture for scrolling, finger is
+       usually still down: keep touchPos, touchend will clear it. */
 
     var running = true;
     document.addEventListener("visibilitychange", function () {
@@ -787,19 +882,28 @@
       var strRate = targetStr > uniforms.uMouseStr.value ? 5 : 7;
       uniforms.uMouseStr.value += (targetStr - uniforms.uMouseStr.value) * damp(strRate);
       uniforms.uMouseVel.value.multiplyScalar(Math.exp(-dt * 6));
+      uniforms.uTrailOn.value = (lastMouseT && idle < 2600) ? 1 : 0;
       /* head repel glides to the cursor instead of jumping per event */
       uniforms.uMouse.value.lerp(targetMouse, damp(18));
       /* B&W <-> color crossfade ~600ms, same particles throughout */
       var cRate = colorTarget > uniforms.uColorMix.value ? 4.6 : 3.6;
       uniforms.uColorMix.value += (colorTarget - uniforms.uColorMix.value) * damp(cRate);
       if (Math.abs(colorTarget - uniforms.uColorMix.value) < 0.002) uniforms.uColorMix.value = colorTarget;
-      journey(dt);
+      var portraitCy = journey(dt);
+      if (touchPos) {
+        var force = performance.now() - lastForceTrail > 110;
+        if (force) lastForceTrail = performance.now();
+        pointerMove(touchPos.x, touchPos.y, force);
+      }
       smx += (mx - smx) * damp(2.4);
       smy += (my - smy) * damp(2.4);
       var sway = 1 - uniforms.uMorph.value * 0.88;
-      group.rotation.y = (Math.sin(t * 0.24) * 0.035 + smx * 0.08) * sway;
-      group.rotation.x = (Math.sin(t * 0.19) * 0.022 - smy * 0.07) * sway;
-      renderer.render(scene, camera);
+      group.rotation.y = (Math.sin(t * 0.24) * 0.014 + smx * 0.035) * sway;
+      group.rotation.x = (Math.sin(t * 0.19) * 0.009 - smy * 0.03) * sway;
+      /* pause GPU work when portrait is far offscreen (footer etc.) */
+      if (portraitCy > -vh * 0.75 && portraitCy < vh * 1.75) {
+        renderer.render(scene, camera);
+      }
     }
     requestAnimationFrame(frame);
   }

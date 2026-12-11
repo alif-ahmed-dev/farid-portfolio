@@ -216,7 +216,7 @@ body.gl-on .about-photo img{opacity:0}
 #work-preview .pv{position:absolute;inset:0;display:none}
 #work-preview .pv.on{display:block}
 #work-preview svg{width:100%;height:100%;display:block}
-@media(hover:none){#work-preview{display:none}}
+/* work preview works on touch too (press-and-hold) */
 
 /* ---------- about / stats ---------- */
 .about-grid{

@@ -12,7 +12,7 @@
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="assets/favicon.png" type="image/png" sizes="64x64">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
-<script>try{if(sessionStorage.getItem("fh-nav"))document.documentElement.classList.add("arriving")}catch(e){}</script>
+<script src="assets/arriving.js"></script>
 </head>
 <body>
 
@@ -293,7 +293,7 @@
       <!-- TODO(owner): replace # with real email + LinkedIn URL -->
       <a href="#">Email</a> &nbsp;/&nbsp; <a href="#">LinkedIn</a> &nbsp;/&nbsp; <a href="contact/">Contact</a>
     </span>
-    <a href="#top" onclick="window.scrollTo({top:0,behavior:'smooth'});return false;">Back to top ↑</a>
+    <a href="#top" data-top>Back to top ↑</a>
   </div>
   <div class="foot-name" data-parallax="6" aria-hidden="true">Farid Hossain</div>
 </footer>
