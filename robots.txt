@@ -2,3 +2,4 @@ User-agent: *
 Allow: /
 
 Sitemap: https://fariduxd.com/sitemap.xml
+# farid-portfolio
