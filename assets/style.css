@@ -323,10 +323,11 @@ footer.site{border-top:1px solid var(--line-strong);padding:26px var(--pad) 34px
 .foot-grid a{text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--ink-40)}
 .foot-grid a:hover{text-decoration-color:var(--ink)}
 .foot-name{
-  font-size:clamp(56px,12.4vw,196px);font-weight:700;letter-spacing:-.05em;
+  font-size:clamp(44px,10.6vw,172px);font-weight:700;letter-spacing:-.05em;
   line-height:.86;text-transform:uppercase;color:transparent;
   -webkit-text-stroke:1px rgba(17,17,17,.35);
   margin-top:44px;white-space:nowrap;overflow:hidden;user-select:none;
+  text-align:center;
 }
 
 /* ---------- inner pages ---------- */
@@ -490,3 +491,34 @@ body.no-gl .hero-photo{opacity:.92}
 @media(prefers-reduced-motion:reduce){
   .hero h1 .ch,.page-hero h1 .ch{transition:none}
 }
+
+/* ---------- v11: color hover, letter fill, smooth curtain ---------- */
+/* arrival cover painted before first frame (html.arriving set by inline
+   head script when navigating via curtain) — kills the blink/jolt */
+html.arriving body::before{
+  content:"";position:fixed;inset:0;background:#111;z-index:179;pointer-events:none;
+}
+html.arriving #preloader{display:none!important}
+/* color portrait overlay aligned to particle B bounds */
+.about-photo{position:relative}
+#color-b{
+  position:absolute;z-index:3;opacity:0;pointer-events:auto;
+  transition:opacity .6s cubic-bezier(.22,1,.36,1);
+  filter:none!important;object-fit:fill;
+  -webkit-mask-image:linear-gradient(to bottom,#000 82%,transparent 99%);
+          mask-image:linear-gradient(to bottom,#000 82%,transparent 99%);
+}
+#color-b.on{opacity:1}
+body.no-gl #color-b{display:none}
+/* per-letter outline fill, site-wide */
+.och{display:inline-block;transition:color .35s cubic-bezier(.22,1,.36,1),transform .45s cubic-bezier(.22,1,.36,1)}
+@media(hover:hover){
+  .outline .och:hover,.foot-name .och:hover,.marquee-track em .och:hover{color:var(--ink)}
+}
+.och.filled{color:var(--ink)}
+.foot-name .och{transition:color .4s cubic-bezier(.22,1,.36,1)}
+@media(hover:hover){
+  .page-hero h1 .ch:hover{transform:translateY(-.045em) skewX(-6deg)}
+  .page-hero h1 .line:not(:has(.outline)) .ch:hover{color:transparent;-webkit-text-stroke:2px var(--ink)}
+}
+.hero h1,.page-hero h1{pointer-events:auto}

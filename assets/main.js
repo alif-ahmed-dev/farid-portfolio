@@ -14,7 +14,9 @@
     setTimeout(function () { pre.remove(); }, 1000);
     heroIntro();
   }
-  if (pre && !reduced) {
+  if (pre && document.documentElement.classList.contains("arriving")) {
+    pre.remove(); pre = null; requestAnimationFrame(heroIntro);
+  } else if (pre && !reduced) {
     var count = pre.querySelector(".count");
     var bar = pre.querySelector(".bar i");
     var n = { v: 0 };
@@ -43,20 +45,40 @@
     if (lenis) lenis.on("scroll", ScrollTrigger.update);
   }
 
-  /* ---------- hero letters: split for stagger + hover play ---------- */
+  /* ---------- letters: split for stagger + per-letter outline fill ----------
+     Walks text nodes so nested .outline wrappers survive (Experi|ence).
+     Outline letters get .och: hover fills solid black, leave -> outline. */
+  function splitLetters(el, inOutline) {
+    Array.prototype.slice.call(el.childNodes).forEach(function (node) {
+      if (node.nodeType === 3) {
+        var frag = document.createDocumentFragment();
+        node.textContent.split("").forEach(function (ch) {
+          var s2 = document.createElement("span");
+          s2.className = inOutline ? "ch och" : "ch";
+          s2.setAttribute("aria-hidden", "true");
+          s2.textContent = ch === " " ? "\u00A0" : ch;
+          frag.appendChild(s2);
+        });
+        el.replaceChild(frag, node);
+      } else if (node.nodeType === 1) {
+        splitLetters(node, inOutline || node.classList.contains("outline"));
+      }
+    });
+  }
   if (!reduced) {
     document.querySelectorAll(".hero h1 .line > span, .page-hero h1 .line > span").forEach(function (el) {
-      var text = el.textContent;
-      el.textContent = "";
-      el.setAttribute("aria-label", text);
-      text.split("").forEach(function (ch) {
-        var s2 = document.createElement("span");
-        s2.className = "ch";
-        s2.setAttribute("aria-hidden", "true");
-        s2.textContent = ch === " " ? "\u00A0" : ch;
-        el.appendChild(s2);
-      });
+      el.setAttribute("aria-label", el.textContent);
+      splitLetters(el, el.classList.contains("outline"));
     });
+    document.querySelectorAll(".foot-name").forEach(function (el) { splitLetters(el, true); });
+    document.querySelectorAll(".marquee-track em").forEach(function (el) { splitLetters(el, true); });
+    /* touch: tap an outline letter -> fills briefly, then back to outline */
+    document.addEventListener("pointerdown", function (e) {
+      var t = e.target.closest ? e.target.closest(".och") : null;
+      if (!t || e.pointerType === "mouse") return;
+      t.classList.add("filled");
+      setTimeout(function () { t.classList.remove("filled"); }, 750);
+    }, { passive: true });
   }
 
   /* ---------- hero intro: line masks rise ---------- */
@@ -214,18 +236,52 @@
     });
   }
 
-  /* ---------- page transitions: ink curtain ---------- */
+  /* ---------- page transitions: ink curtain, zero blink/jolt ----------
+     Departure: curtain rises from bottom, page swaps only while fully
+     covered. Arrival: inline head script set html.arriving (black cover
+     painted before first frame + preloader skipped), curtain starts
+     covering and exits upward — content never flashes. */
   if (!reduced) {
+    var arriving = document.documentElement.classList.contains("arriving");
+    try { sessionStorage.removeItem("fh-nav"); } catch (err) {}
     var curtain = document.createElement("div");
     curtain.id = "curtain";
     curtain.setAttribute("aria-hidden", "true");
     document.body.appendChild(curtain);
-    /* arrive: curtain lifts */
     if (window.gsap) {
-      gsap.fromTo(curtain, { scaleY: 1, transformOrigin: "top" },
-        { scaleY: 0, duration: 0.75, ease: "power4.inOut", delay: 0.05,
-          onComplete: function () { curtain.style.display = "none"; } });
-    } else { curtain.style.display = "none"; }
+      gsap.set(curtain, { scaleY: arriving ? 1 : 0, transformOrigin: "top" });
+      if (arriving) {
+        var lift = function () {
+          document.documentElement.classList.remove("arriving");
+          gsap.to(curtain, { scaleY: 0, duration: 0.8, ease: "power3.inOut" });
+        };
+        if (document.fonts && document.fonts.ready) {
+          Promise.race([document.fonts.ready,
+            new Promise(function (r) { setTimeout(r, 350); })]).then(lift);
+        } else { requestAnimationFrame(lift); }
+      }
+    } else {
+      document.documentElement.classList.remove("arriving");
+      curtain.style.display = "none";
+    }
+    /* bfcache restore: never come back covered */
+    window.addEventListener("pageshow", function (e) {
+      if (e.persisted && window.gsap) gsap.set(curtain, { scaleY: 0 });
+    });
+    /* prefetch internal pages on hover so swap is instant under curtain */
+    document.addEventListener("mouseover", function (e) {
+      var a = e.target.closest ? e.target.closest("a") : null;
+      if (!a || a.dataset.prefetched) return;
+      var href = a.getAttribute("href");
+      if (!href || href.charAt(0) === "#") return;
+      var u; try { u = new URL(href, window.location.href); } catch (err) { return; }
+      if (u.origin !== window.location.origin) return;
+      a.dataset.prefetched = "1";
+      var l = document.createElement("link");
+      l.rel = "prefetch"; l.href = u.href;
+      document.head.appendChild(l);
+    }, { passive: true });
+    var navigating = false;
     document.addEventListener("click", function (e) {
       var a = e.target.closest ? e.target.closest("a") : null;
       if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -236,11 +292,16 @@
       if (url.origin !== window.location.origin) return;
       if (url.pathname === window.location.pathname) return;
       e.preventDefault();
-      curtain.style.display = "block";
+      if (navigating) return;
+      navigating = true;
+      if (lenis) lenis.stop();
+      try { sessionStorage.setItem("fh-nav", "1"); } catch (err) {}
       if (window.gsap) {
+        var went = false;
+        var go = function () { if (!went) { went = true; window.location.href = url.href; } };
         gsap.fromTo(curtain, { scaleY: 0, transformOrigin: "bottom" },
-          { scaleY: 1, duration: 0.55, ease: "power4.inOut",
-            onComplete: function () { window.location.href = url.href; } });
+          { scaleY: 1, duration: 0.65, ease: "power3.inOut", onComplete: go });
+        setTimeout(go, 1100); /* safety: never sit covered */
       } else { window.location.href = url.href; }
     });
   }
@@ -373,8 +434,8 @@
       /* cursor trail: last 16 positions (x, y, birthTime, speed) +
          velocities — particles along the cursor path scatter, then
          spring back as each trail point decays (~1s) */
-      uTrail: { value: Array.from({ length: 16 }, function () { return new THREE.Vector4(99, 99, -10, 0); }) },
-      uTrailVel: { value: Array.from({ length: 16 }, function () { return new THREE.Vector2(0, 0); }) },
+      uTrail: { value: Array.from({ length: 24 }, function () { return new THREE.Vector4(99, 99, -10, 0); }) },
+      uTrailVel: { value: Array.from({ length: 24 }, function () { return new THREE.Vector2(0, 0); }) },
       uScatter: { value: 0 },
       uMorph: { value: 0 },
       uSize: { value: 19 },
@@ -394,8 +455,8 @@
         "uniform vec2 uMouse;",
         "uniform vec2 uMouseVel;",
         "uniform float uMouseStr;",
-        "uniform vec4 uTrail[16];",
-        "uniform vec2 uTrailVel[16];",
+        "uniform vec4 uTrail[24];",
+        "uniform vec2 uTrailVel[24];",
         "uniform float uScatter;",
         "uniform float uMorph;",
         "uniform float uSize;",
@@ -430,8 +491,8 @@
         "  float mScale = mix(1.0, 0.42, m);",
         "  vec2 d = p.xy - uMouse;",
         "  float dist = length(d);",
-        "  float push = smoothstep(0.85 * mScale, 0.0, dist) * uMouseStr;",
-        "  p.xy += normalize(d + 0.0001) * push * 0.3 * mScale;",
+        "  float push = exp(-(dist * dist) / (0.42 * mScale * mScale)) * uMouseStr;",
+        "  p.xy += normalize(d + 0.0001) * push * 0.20 * mScale;",
         "  p.z += push * 0.45;",
         /* attraction trail: ring of particles dragged along cursor velocity */
         "  float ring = smoothstep(1.5 * mScale, 0.85 * mScale, dist) * smoothstep(0.25 * mScale, 0.8 * mScale, dist);",
@@ -444,18 +505,28 @@
            cursor leaves. Radius scales with morph like the head repel. */
         "  vHole = 0.0;",
         "  vec2 rnd = vec2(cos(aSeed * 6.2831), sin(aSeed * 6.2831));",
-        "  for (int i = 0; i < 16; i++) {",
+        "  for (int i = 0; i < 24; i++) {",
         "    vec4 tp = uTrail[i];",
         "    float age = uTime - tp.z;",
-        "    float life = exp(-age * 1.7) * step(0.0, age) * step(age, 1.6);",
+        /* longer, softer life: displacement grows in, then melts back */
+        "    float life = (1.0 - exp(-age * 7.0)) * exp(-age * 1.15) * step(0.0, age) * step(age, 2.6);",
         "    vec2 td = p.xy - tp.xy;",
         "    float tdist = length(td);",
-        "    float fall = smoothstep(0.74 * mScale, 0.0, tdist) * life;",
-        "    float spring = 1.0 + 0.30 * sin(age * 16.0) * exp(-age * 4.0);",
-        "    vec2 sdir = normalize(td / max(tdist, 0.001) * 0.75 + rnd * 0.55);",
-        "    p.xy += sdir * fall * (0.30 + tp.w * 0.14) * mScale * spring;",
-        "    p.xy += uTrailVel[i] * fall * 0.10 * mScale;",
-        "    p.z += fall * 0.32;",
+        /* wide soft falloff (gaussian-ish) — no hard sand-digging edge */
+        "    float g = exp(-(tdist * tdist) / (0.30 * mScale * mScale));",
+        "    float fall = g * life;",
+        "    vec2 radial = td / max(tdist, 0.001);",
+        /* curl swirl: rotate push direction by fall+seed so particles
+           stream around the cursor like liquid, not straight-line sand */
+        "    float sw = fall * (1.5 + aSeed * 0.9) + sin(uTime * 0.9 + aSeed * 12.0) * 0.12 * fall;",
+        "    float cs = cos(sw), sn = sin(sw);",
+        "    vec2 sdir = mat2(cs, -sn, sn, cs) * radial;",
+        "    float spring = 1.0 + 0.16 * sin(age * 9.0) * exp(-age * 3.0);",
+        "    p.xy += sdir * pow(fall, 1.35) * (0.34 + tp.w * 0.10) * mScale * spring;",
+        "    p.xy += rnd * fall * fall * 0.05 * mScale;",
+        /* velocity inheritance: particles are carried along the stroke */
+        "    p.xy += uTrailVel[i] * fall * 0.20 * mScale;",
+        "    p.z += fall * 0.20;",
         "    vHole = max(vHole, fall);",
         "  }",
         "  vec4 mv = modelViewMatrix * vec4(p, 1.0);",
@@ -478,7 +549,7 @@
            darkest 0.07 (near-black only in deepest shadow), light end
            0.72, linear shade so midtones keep presence. */
         "  vec3 col = mix(vec3(0.72), vec3(0.07), vShade);",
-        "  float a = alpha * (0.50 + vShade * 0.45) * vFade * (1.0 - uScatter * 0.55) * (1.0 - vHole * 0.34);",
+        "  float a = alpha * (0.50 + vShade * 0.45) * vFade * (1.0 - uScatter * 0.55) * (1.0 - vHole * 0.20);",
         "  if (a < 0.004) discard;",
         "  gl_FragColor = vec4(col, a);",
         "}"
@@ -497,6 +568,36 @@
        whole journey and reforms portrait A in the hero. */
     var hero = document.querySelector(".hero");
     var slot = document.getElementById("morph-slot");
+    /* Color hover: original color cutout (same crop the sampler used)
+       fades in exactly over particle B bounds; leave -> B&W particles. */
+    var colorB = null;
+    if (slot && window.FARID_POINTS_B) {
+      colorB = document.createElement("img");
+      colorB.id = "color-b";
+      colorB.src = "assets/farid-portrait-b-color.png";
+      colorB.alt = "";
+      colorB.setAttribute("aria-hidden", "true");
+      slot.appendChild(colorB);
+      var showC = function () { colorB.classList.add("on"); };
+      var hideC = function () { colorB.classList.remove("on"); };
+      colorB.addEventListener("mouseenter", showC);
+      colorB.addEventListener("mouseleave", hideC);
+      colorB.addEventListener("touchstart", showC, { passive: true });
+      colorB.addEventListener("touchend", hideC, { passive: true });
+      colorB.addEventListener("touchcancel", hideC, { passive: true });
+    }
+    function alignColorB() {
+      if (!colorB || !slot) return;
+      var img = slot.querySelector("img:not(#color-b)") || slot;
+      var r = img.getBoundingClientRect();
+      var fr = slot.getBoundingClientRect();
+      var wantH = Math.min(r.height, r.width / aspectB, window.innerHeight * 0.9);
+      var wantW = wantH * aspectB;
+      colorB.style.width = wantW + "px";
+      colorB.style.height = wantH + "px";
+      colorB.style.left = (r.left - fr.left + (r.width - wantW) / 2) + "px";
+      colorB.style.top = (r.top - fr.top + r.height - wantH) + "px";
+    }
     var heroBox = { cx: 0, cyDoc: 0, w: 600 };
     var vw = 1, vh = 1, wpp = 0.01;
     function layout() {
@@ -533,10 +634,10 @@
         w: boxW
       };
     }
-    layout();
-    window.addEventListener("resize", layout);
-    window.addEventListener("load", layout);
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(layout);
+    layout(); alignColorB();
+    window.addEventListener("resize", function () { layout(); alignColorB(); });
+    window.addEventListener("load", function () { layout(); alignColorB(); });
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { layout(); alignColorB(); });
 
     var scrollVelBoost = 0, lastSy = window.scrollY || 0;
     function clamp01(v) { return Math.min(1, Math.max(0, v)); }
@@ -614,7 +715,7 @@
       /* record pointer path for dispersion trail (mouse + touch;
          reduced-motion never inits GL at all) */
       var tNow = clockT.getElapsedTime();
-      if (!lastTrail || Math.hypot(lx - lastTrail.x, ly - lastTrail.y) > 0.055) {
+      if (!lastTrail || Math.hypot(lx - lastTrail.x, ly - lastTrail.y) > 0.032) {
         var spd = lastTrail
           ? Math.min(Math.hypot(lx - lastTrail.x, ly - lastTrail.y) / Math.max(tNow - lastTrail.t, 0.008), 6)
           : 0;
@@ -622,7 +723,7 @@
         uniforms.uTrailVel.value[trailIdx].set(
           lastTrail ? Math.max(-1.4, Math.min(1.4, (lx - lastTrail.x) * 2.2)) : 0,
           lastTrail ? Math.max(-1.4, Math.min(1.4, (ly - lastTrail.y) * 2.2)) : 0);
-        trailIdx = (trailIdx + 1) % 16;
+        trailIdx = (trailIdx + 1) % 24;
         lastTrail = { x: lx, y: ly, t: tNow };
       }
       prevHit = { x: lx, y: ly };
@@ -680,8 +781,9 @@
       journey(dt);
       smx += (mx - smx) * damp(2.4);
       smy += (my - smy) * damp(2.4);
-      group.rotation.y = Math.sin(t * 0.24) * 0.035 + smx * 0.08;
-      group.rotation.x = Math.sin(t * 0.19) * 0.022 - smy * 0.07;
+      var sway = 1 - uniforms.uMorph.value * 0.88;
+      group.rotation.y = (Math.sin(t * 0.24) * 0.035 + smx * 0.08) * sway;
+      group.rotation.x = (Math.sin(t * 0.19) * 0.022 - smy * 0.07) * sway;
       renderer.render(scene, camera);
     }
     requestAnimationFrame(frame);
