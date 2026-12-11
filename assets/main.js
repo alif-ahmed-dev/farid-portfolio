@@ -847,8 +847,8 @@
       mesh.position.z = -0.03; mesh.renderOrder = 1;
       return mesh;
     }
-    group.add(photoMesh("assets/portrait-a-bw.png?v=18", "assets/portrait-a-color.png?v=18", W, H, 0));
-    group.add(photoMesh("assets/portrait-b-bw.png?v=18", "assets/portrait-b-color.png?v=18", B.W * fitB, B.H * fitB, 1));
+    group.add(photoMesh("assets/portrait-a-bw.png?v=19", "assets/portrait-a-color.png?v=19", W, H, 0));
+    group.add(photoMesh("assets/portrait-b-bw.png?v=19", "assets/portrait-b-color.png?v=19", B.W * fitB, B.H * fitB, 1));
     group.add(points);
     scene.add(group);
 
@@ -1071,17 +1071,14 @@
     /* touchcancel = browser took the gesture for scrolling, finger is
        usually still down: keep touchPos, touchend will clear it. */
 
-    /* FH intro: first load only (session flag), ~2s total. Particles
+    /* FH intro: every homepage load/reload, ~2s total. Particles
        hold the monogram, then morph into portrait A. Reduced motion
-       never inits GL; repeat nav in the session skips straight to A. */
+       never inits GL, so it skips the intro entirely. */
     var introT0 = -1;
-    try {
-      if (!sessionStorage.getItem("fh-intro") && (window.scrollY || 0) < 10) {
-        sessionStorage.setItem("fh-intro", "1");
-        introT0 = -2; /* armed; starts at preloader lift */
-        uniforms.uIntro.value = 1;
-      }
-    } catch (err) { introT0 = -1; }
+    if ((window.scrollY || 0) < 10) {
+      introT0 = -2; /* armed; starts at preloader lift */
+      uniforms.uIntro.value = 1;
+    }
     var running = true;
     document.addEventListener("visibilitychange", function () {
       running = !document.hidden;
