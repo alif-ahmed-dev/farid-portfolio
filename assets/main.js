@@ -969,8 +969,8 @@
       mesh.position.z = -0.03; mesh.renderOrder = 1;
       return mesh;
     }
-    group.add(photoMesh("assets/portrait-a-bw.png?v=22", "assets/portrait-a-color.png?v=22", W, H, 0));
-    group.add(photoMesh("assets/portrait-b-bw.png?v=22", "assets/portrait-b-color.png?v=22", B.W * fitB, B.H * fitB, 1));
+    group.add(photoMesh("assets/portrait-a-bw.png?v=23", "assets/portrait-a-color.png?v=23", W, H, 0));
+    group.add(photoMesh("assets/portrait-b-bw.png?v=23", "assets/portrait-b-color.png?v=23", B.W * fitB, B.H * fitB, 1));
     group.add(points);
     scene.add(group);
 
