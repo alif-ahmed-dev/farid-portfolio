@@ -612,7 +612,8 @@
       uFinal: { value: 0 },
       uMipMix: { value: 0 },
       uShock: { value: new THREE.Vector4(0, 0, -10, 0) },
-      uPhoto: { value: 0 },
+      uPhotoA: { value: 1 },
+      uPhotoB: { value: 0 },
       uHover: { value: 0 },
       uViewport: { value: new THREE.Vector2(1, 1) },
       uPR: { value: Math.min(window.devicePixelRatio || 1, tierDPR) }
@@ -790,7 +791,7 @@
         "  float dustA = mix(0.30, 1.0, pow(vFade, 0.7));",
         "  float pd = length(gl_PointCoord - 0.5);",
         "  dustA *= mix(1.0, smoothstep(0.5, 0.10, pd) * 0.94 + 0.06, clamp(vSoft, 0.0, 1.0) * 0.9);",
-        "  float vis = max(max(min(uScatter * 1.2, 1.0), uIntro), clamp(vLocal * 1.7, 0.0, 1.0));",
+        "  float vis = max(max(min(uScatter * 1.7, 1.0), uIntro), clamp(vLocal * 1.7, 0.0, 1.0));",
         "  float a = dustA * vis * (1.0 - min(uScatter, 1.0) * 0.30);",
         "  if (a < 0.004) discard;",
         "  gl_FragColor = vec4(col, a);",
@@ -812,13 +813,13 @@
       var m = new THREE.ShaderMaterial({
         uniforms: { uBw: { value: bwT }, uCol: { value: colT },
           uHover: uniforms.uHover, uMouse: uniforms.uMouse,
-          uPhoto: uniforms.uPhoto, uTime: uniforms.uTime, uMouseVel: uniforms.uMouseVel, uSize: { value: new THREE.Vector2(w, h) },
+          uPhotoA: uniforms.uPhotoA, uPhotoB: uniforms.uPhotoB, uTime: uniforms.uTime, uMouseVel: uniforms.uMouseVel, uSize: { value: new THREE.Vector2(w, h) },
           uMorph: uniforms.uMorph, uWhich: { value: which } },
         transparent: true, depthWrite: false, depthTest: false,
         vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
         fragmentShader: [
           "uniform sampler2D uBw; uniform sampler2D uCol;",
-          "uniform float uHover; uniform vec2 uMouse; uniform vec2 uSize; uniform float uPhoto; uniform float uMorph; uniform float uWhich; uniform float uTime; uniform vec2 uMouseVel;",
+          "uniform float uHover; uniform vec2 uMouse; uniform vec2 uSize; uniform float uPhotoA; uniform float uPhotoB; uniform float uMorph; uniform float uWhich; uniform float uTime; uniform vec2 uMouseVel;",
           "varying vec2 vUv;",
           "void main(){",
           "  vec2 lp0 = (vUv - 0.5) * uSize;",
@@ -838,7 +839,7 @@
           "  float fadeH = mix(0.19, 0.24, uWhich);",
           "  float fade = smoothstep(0.0, fadeH, vUv.y);",
           "  float side = mix(1.0 - uMorph, uMorph, uWhich);",
-          "  gl_FragColor = vec4(c.rgb, c.a * fade * side * uPhoto);",
+          "  gl_FragColor = vec4(c.rgb, c.a * fade * side * mix(uPhotoA, uPhotoB, uWhich));",
           "}"
         ].join("\n")
       });
@@ -846,8 +847,8 @@
       mesh.position.z = -0.03; mesh.renderOrder = 1;
       return mesh;
     }
-    group.add(photoMesh("assets/portrait-a-bw.png?v=17", "assets/portrait-a-color.png?v=17", W, H, 0));
-    group.add(photoMesh("assets/portrait-b-bw.png?v=17", "assets/portrait-b-color.png?v=17", B.W * fitB, B.H * fitB, 1));
+    group.add(photoMesh("assets/portrait-a-bw.png?v=18", "assets/portrait-a-color.png?v=18", W, H, 0));
+    group.add(photoMesh("assets/portrait-b-bw.png?v=18", "assets/portrait-b-color.png?v=18", B.W * fitB, B.H * fitB, 1));
     group.add(points);
     scene.add(group);
 
@@ -880,7 +881,7 @@
       var zone;
       if (vw > 640) {
         zone = {
-          x0: vw * (vw > 1280 ? 0.46 : vw > 1024 ? 0.49 : 0.50), x1: vw * 0.97,
+          x0: vw * (vw > 1280 ? 0.56 : 0.565), x1: vw * 0.985,
           y0: metaR.bottom - heroR.top + 18,
           y1: h1R.bottom - heroR.top + vh * 0.06
         };
@@ -920,7 +921,7 @@
     /* progress 0 = hero portrait A formed; 1 = portrait B formed in About.
        Scatter is a bell over the journey; morph runs through the middle.
        Fully reversible: scroll up and A reforms in the hero. */
-    var dispP = -1;
+    var dispP = -1, journeyP = 0;
     var drawnCount = count;
     geo.setDrawRange(0, drawnCount);
     function journey(dt) {
@@ -947,7 +948,7 @@
       if (dispP < 0 || Math.abs(p - dispP) > 0.35) dispP = p; /* jump-scroll: snap, portrait never glides over footer/CTA */
       dispP += (p - dispP) * (1 - Math.exp(-(dt || 0.016) * 13));
       if (Math.abs(p - dispP) < 0.0004) dispP = p;
-      p = dispP;
+      p = dispP; journeyP = p;
       var e = smooth(0, 1, p);
       var aCx = heroBox.cx, aCy = heroBox.cyDoc - sy;
       var cx = aCx + (slotCx - aCx) * e;
@@ -1145,8 +1146,13 @@
          It only fades for the scroll scatter / intro morph, so the
          portrait stays a perfectly clear photo at all times and only
          a small local pool around the cursor colours / disperses. */
-      var formedNow = Math.max(0, 1 - Math.min(uniforms.uScatter.value, 1));
-      uniforms.uPhoto.value = formedNow * (1 - uniforms.uIntro.value);
+      /* v18: per-side photo fade keyed to journey progress, NOT scatter.
+         The old scatter-linear fade left portrait A at ~3-15% alpha
+         behind the particles mid-morph (visible ghost shadow over the
+         work list). A is fully gone by p=0.14, B only fades in as it
+         gathers (p 0.78-0.88, fully formed before scatter ends). */
+      uniforms.uPhotoA.value = (1 - smooth(0.025, 0.14, journeyP)) * (1 - uniforms.uIntro.value);
+      uniforms.uPhotoB.value = smooth(0.78, 0.88, journeyP);
       if (touchPos) {
         var force = performance.now() - lastForceTrail > 110;
         if (force) lastForceTrail = performance.now();
