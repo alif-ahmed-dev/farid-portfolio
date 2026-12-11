@@ -10,6 +10,7 @@
   var pre = document.getElementById("preloader");
   function killPreloader() {
     if (!pre || pre.classList.contains("done")) return;
+    window.__fhLift = performance.now();
     pre.classList.add("done");
     setTimeout(function () { pre.remove(); }, 1000);
     heroIntro();
@@ -27,7 +28,13 @@
           count.textContent = Math.round(n.v);
           bar.style.transform = "scaleX(" + n.v / 100 + ")";
         },
-        onComplete: killPreloader
+        onComplete: function () {
+          var waitStart = performance.now();
+          (function waitGL() {
+            if (window.__fhGLReady || performance.now() - waitStart > 1600) killPreloader();
+            else setTimeout(waitGL, 60);
+          })();
+        }
       });
     } else { killPreloader(); }
     setTimeout(killPreloader, 2600); /* hard safety */
@@ -162,7 +169,7 @@
   var marqueeTween = null;
   if (track && window.gsap && !reduced) {
     track.innerHTML += track.innerHTML; /* duplicate for loop */
-    marqueeTween = gsap.to(track, { xPercent: -50, duration: 26, ease: "none", repeat: -1 });
+    marqueeTween = gsap.to(track, { xPercent: -50, duration: 28.8, ease: "none", repeat: -1 });
     /* scroll velocity whips the marquee; direction flips it */
     var lastY = window.scrollY, mVel = 0;
     (function mLoop() {
@@ -231,8 +238,13 @@
     var px = 0, py = 0, ptx = 0, pty = 0, pvOn = false;
     window.addEventListener("mousemove", function (e) { ptx = e.clientX; pty = e.clientY; }, { passive: true });
     (function ploop() {
-      px += (ptx - px) * 0.11; py += (pty - py) * 0.11;
+      var vx = ptx - px;
+      px += vx * 0.11; py += (pty - py) * 0.11;
       preview.style.left = px + "px"; preview.style.top = py + "px";
+      if (pvOn) {
+        var tilt = Math.max(-9, Math.min(9, -3 + vx * 0.045));
+        preview.style.transform = "translate(-50%,-55%) rotate(" + tilt + "deg) scale(1.045)";
+      } else preview.style.transform = "";
       requestAnimationFrame(ploop);
     })();
     document.querySelectorAll(".work-row[data-pv]").forEach(function (row) {
@@ -417,6 +429,13 @@
       var shade = new Float32Array(count);
       var seed = new Float32Array(count);
       var color = new Float32Array(count * 3);
+      var orderKey = new Float32Array(count);
+      var cellOf = new Int32Array(count);
+      var gridIdx = new Int32Array(gw * gh).fill(-1);
+      var BAYER = [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,
+                   12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,
+                   3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,
+                   15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
       var n = 0;
       for (var cell = 0; cell < gw * gh; cell++) {
         var byte = raw.charCodeAt(cell >> 3);
@@ -428,16 +447,41 @@
         var g = raw.charCodeAt(o + 1) / 255;
         var b = raw.charCodeAt(o + 2) / 255;
         var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        var sh = Math.pow(1 - lum, 0.90); /* v8 medium B&W tone */
+        var sh = 1 - lum; /* raw darkness; faithful ramp lives in shader */
         pos[n * 3] = ((gx + 0.5) / gw - 0.5) * W;
         pos[n * 3 + 1] = (0.5 - (gy + 0.5) / gh) * H;
-        pos[n * 3 + 2] = (sh - 0.45) * 0.06; /* whisper of depth, no xy shift */
+        pos[n * 3 + 2] = (sh - 0.45) * 0.015; /* depth whisper, no xy shift */
         shade[n] = sh;
-        seed[n] = ((n * 2654435761) >>> 8) / 16777216;
+        /* 2D cell hash, NOT sequential n: sequential seeds made adjacent
+           rows correlate into the striped bottom-fade fringe */
+        var hh = (gx * 374761393 + gy * 668265263) >>> 0;
+        hh = ((hh ^ (hh >> 13)) * 1274126177) >>> 0;
+        seed[n] = ((hh ^ (hh >> 16)) >>> 8) / 16777216;
         color[n * 3] = r; color[n * 3 + 1] = g; color[n * 3 + 2] = b;
+        /* Bayer ordered-decimation key: any prefix is a regular lattice
+           subset (random subsets grain/alias against the photo) */
+        orderKey[n] = BAYER[(gy & 7) * 8 + (gx & 7)] / 64 +
+          (((gx * 374761393 + gy * 668265263) >>> 8) / 16777216) * 0.001;
+        cellOf[n] = cell;
+        gridIdx[cell] = n;
         n++;
       }
-      return { pos: pos, shade: shade, seed: seed, color: color, count: count, W: W, H: H, gw: gw, gh: gh };
+      /* 2x2 block-averaged colour: when drawn density < grid density,
+         each point must carry its footprint average, not a point sample */
+      var colorMip = new Float32Array(count * 3);
+      for (var q = 0; q < count; q++) {
+        var cell2 = cellOf[q], gx2 = cell2 % gw;
+        var sr = color[q * 3], sg = color[q * 3 + 1], sb = color[q * 3 + 2], sn = 1;
+        var nb = [cell2 + 1, cell2 + gw, cell2 + gw + 1];
+        for (var k = 0; k < 3; k++) {
+          if (k !== 1 && gx2 === gw - 1) continue;
+          var ni = nb[k] < gw * gh ? gridIdx[nb[k]] : -1;
+          if (ni >= 0) { sr += color[ni * 3]; sg += color[ni * 3 + 1]; sb += color[ni * 3 + 2]; sn++; }
+        }
+        colorMip[q * 3] = sr / sn; colorMip[q * 3 + 1] = sg / sn; colorMip[q * 3 + 2] = sb / sn;
+      }
+      return { pos: pos, shade: shade, seed: seed, color: color, colorMip: colorMip,
+               orderKey: orderKey, count: count, W: W, H: H, gw: gw, gh: gh };
     }
     var aspectA = window.FARID_POINTS_ASPECT || 1;
     var A = decode(window.FARID_POINTS, aspectA, window.FARID_POINTS_GRID);
@@ -445,31 +489,37 @@
     var B = window.FARID_POINTS_B
       ? decode(window.FARID_POINTS_B, aspectB, window.FARID_POINTS_B_GRID)
       : A;
-    /* v13 near-photo fidelity: A ~802k, B ~1.20M exact grid points.
-       Desktop GPU renders the full denser count; mobile / low-power
-       stride-thins to a cap so fps stays smooth (point size grows to
-       match the thinned spacing, so coverage never gaps). */
+    /* v14 exact tiling: the grid holds MORE samples than the screen has
+       pixels in the portrait box, so drawing all of them with a minimum
+       point size overlapped 3-4x and mushed detail/fringe. Instead the
+       geometry is hash-ordered and each frame draws only ~one point per
+       device pixel of subject area (drawRange), point size = spacing.
+       Geometry cap stays smooth on every device. */
     var fullCount = Math.max(A.count, B.count);
     var cores = navigator.hardwareConcurrency || 4;
-    var mem = navigator.deviceMemory || 4;
-    var cap = fullCount;
-    if (!fine || window.innerWidth < 1024 || cores <= 4 || mem <= 2) cap = 560000;
-    if (window.innerWidth < 640 || cores <= 2 || mem <= 1) cap = 460000;
+    var mem = navigator.deviceMemory || 8;
+    var conn = navigator.connection || {};
+    var saveData = !!conn.saveData || /2g/.test(conn.effectiveType || "");
+    /* capability tiers: invisible quality scaling, same look/feel */
+    var tier = "ultra", cap = 780000, tierDPR = 2;
+    if (!fine || window.innerWidth < 1280 || cores <= 6 || mem <= 4) { tier = "high"; cap = 580000; tierDPR = 1.75; }
+    if (window.innerWidth < 820 || cores <= 4 || mem <= 3) { tier = "balanced"; cap = 440000; tierDPR = 1.5; }
+    if (window.innerWidth < 480 || cores <= 2 || mem <= 2 || saveData) { tier = "lite"; cap = 300000; tierDPR = 1.25; }
+    var tierScale = 1;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, tierDPR));
     var count = Math.min(fullCount, cap);
-    var thinScale = Math.sqrt(fullCount / count);
-    /* Uniform hash thinning: stride sampling left banded grain on
-       mobile; hash selection keeps even density at any cap. */
+    /* Hash-ordered selection: lowest-hash points first, so ANY prefix
+       (drawRange) is a uniform-density subset of the whole portrait.
+       Duplicates (when want > set.count) go last, never drawn at rest. */
     function pick(set, want) {
+      var keys = set.orderKey;
+      var order = new Array(set.count);
+      for (var q2 = 0; q2 < set.count; q2++) order[q2] = q2;
+      order.sort(function (a, b) { return keys[a] - keys[b]; });
       var idx = new Int32Array(want);
-      if (want >= set.count) {
-        for (var q = 0; q < want; q++) idx[q] = Math.floor(q * set.count / want) % set.count;
-        return idx;
-      }
-      var ratio = want / set.count, filled = 0;
-      for (var q2 = 0; q2 < set.count && filled < want; q2++) {
-        if (((q2 * 2654435761) >>> 8) / 16777216 < ratio) idx[filled++] = q2;
-      }
-      while (filled < want) idx[filled] = idx[filled - 1], filled++;
+      var uniq = Math.min(want, set.count);
+      for (var q3 = 0; q3 < uniq; q3++) idx[q3] = order[q3];
+      for (var q4 = uniq; q4 < want; q4++) idx[q4] = order[q4 % set.count];
       return idx;
     }
     var pickA = pick(A, count), pickB = pick(B, count);
@@ -488,9 +538,17 @@
       colorA[i2 * 3 + 1] = A.color[ai * 3 + 1];
       colorA[i2 * 3 + 2] = A.color[ai * 3 + 2];
     }
+    var colorMipA = new Float32Array(count * 3);
+    for (var i3 = 0; i3 < count; i3++) {
+      var ai3 = pickA[i3];
+      colorMipA[i3 * 3] = A.colorMip[ai3 * 3];
+      colorMipA[i3 * 3 + 1] = A.colorMip[ai3 * 3 + 1];
+      colorMipA[i3 * 3 + 2] = A.colorMip[ai3 * 3 + 2];
+    }
     var posB = new Float32Array(count * 3);
     var shadeB = new Float32Array(count);
     var colorBv = new Float32Array(count * 3);
+    var colorMipB = new Float32Array(count * 3);
     /* Fit B inside A's box (aspects differ) and stride-sample B evenly
        over the whole portrait — sequential sampling would truncate it. */
     var fitB = Math.min(A.W / B.W, A.H / B.H);
@@ -503,6 +561,28 @@
       colorBv[j * 3] = B.color[bj * 3];
       colorBv[j * 3 + 1] = B.color[bj * 3 + 1];
       colorBv[j * 3 + 2] = B.color[bj * 3 + 2];
+      colorMipB[j * 3] = B.colorMip[bj * 3];
+      colorMipB[j * 3 + 1] = B.colorMip[bj * 3 + 1];
+      colorMipB[j * 3 + 2] = B.colorMip[bj * 3 + 2];
+    }
+    /* FH monogram intro positions: sample the logo rects (viewBox
+       40 37 160 166) area-weighted, mapped into the portrait box */
+    var posIntro = new Float32Array(count * 3);
+    var FH_RECTS = [[48,45,18,150],[48,45,60,18],[48,111,72,18],
+                    [120,45,18,150],[174,45,18,150],[120,111,72,18]];
+    var fhAreas = FH_RECTS.map(function (r) { return r[2] * r[3]; });
+    var fhTotal = fhAreas.reduce(function (a, b) { return a + b; }, 0);
+    for (var fi = 0; fi < count; fi++) {
+      var h1 = ((fi * 2654435761) >>> 8) / 16777216;
+      var h2 = ((fi * 2246822519) >>> 8) / 16777216;
+      var h3 = ((fi * 3266489917) >>> 8) / 16777216;
+      var pickR = h1 * fhTotal, ri = 0;
+      while (pickR > fhAreas[ri]) { pickR -= fhAreas[ri]; ri++; }
+      var rect = FH_RECTS[ri];
+      var fx = rect[0] + h2 * rect[2], fy = rect[1] + h3 * rect[3];
+      posIntro[fi * 3] = ((fx - 40) / 160 - 0.5) * 2.7;
+      posIntro[fi * 3 + 1] = (0.5 - (fy - 37) / 166) * 2.8 + 0.15;
+      posIntro[fi * 3 + 2] = (h2 - 0.5) * 0.05;
     }
     var W = A.W, H = A.H;
     var geo = new THREE.BufferGeometry();
@@ -513,6 +593,9 @@
     geo.setAttribute("aSeed", new THREE.BufferAttribute(seedA, 1));
     geo.setAttribute("aColor", new THREE.BufferAttribute(colorA, 3));
     geo.setAttribute("aColorB", new THREE.BufferAttribute(colorBv, 3));
+    geo.setAttribute("aColorMip", new THREE.BufferAttribute(colorMipA, 3));
+    geo.setAttribute("aColorBMip", new THREE.BufferAttribute(colorMipB, 3));
+    geo.setAttribute("aPosIntro", new THREE.BufferAttribute(posIntro, 3));
 
     var uniforms = {
       uTime: { value: 0 },
@@ -530,7 +613,13 @@
       uMorph: { value: 0 },
       uPointPx: { value: 1.5 },
       uHalfH: { value: H / 2 },
-      uPR: { value: Math.min(window.devicePixelRatio || 1, 2) }
+      uSnap: { value: 1 },
+      uIntro: { value: 0 },
+      uFinal: { value: 0 },
+      uMipMix: { value: 0 },
+      uShock: { value: new THREE.Vector4(0, 0, -10, 0) },
+      uViewport: { value: new THREE.Vector2(1, 1) },
+      uPR: { value: Math.min(window.devicePixelRatio || 1, tierDPR) }
     };
     var mat = new THREE.ShaderMaterial({
       uniforms: uniforms,
@@ -543,6 +632,9 @@
         "attribute float aSeed;",
         "attribute vec3 aColor;",
         "attribute vec3 aColorB;",
+        "attribute vec3 aColorMip;",
+        "attribute vec3 aColorBMip;",
+        "attribute vec3 aPosIntro;",
         "uniform float uTime;",
         "uniform vec2 uMouse;",
         "uniform vec2 uMouseVel;",
@@ -555,44 +647,70 @@
         "uniform float uPointPx;",
         "uniform float uHalfH;",
         "uniform float uPR;",
+        "uniform float uSnap;",
+        "uniform vec2 uViewport;",
+        "uniform float uIntro;",
+        "uniform float uFinal;",
+        "uniform float uMipMix;",
+        "uniform vec4 uShock;",
         "varying float vShade;",
         "varying vec3 vColor;",
         "varying float vFade;",
         "varying float vHole;",
+        "varying float vSeed;",
+        "varying float vLight;",
+        "varying float vSoft;",
+        "varying float vIntro;",
         "void main(){",
         "  float m = smoothstep(0.0, 1.0, uMorph);",
         "  vShade = mix(aShade, aShadeB, m);",
-        "  vColor = mix(aColor, aColorB, m);",
+        "  vColor = mix(mix(aColor, aColorMip, uMipMix), mix(aColorB, aColorBMip, uMipMix), m);",
+        "  vIntro = max(uIntro, uFinal);",
+        "  vSoft = uSnap;",
+        "  vSeed = aSeed;",
         "  vec3 p = mix(position, aPosB, m);",
-        /* A: dissolve only near the bottom (lowest ~14%) so torso/suit
-           stays solid — v6 fade started up at the chest.
-           B: same particle dissolve at the feet (lowest ~19%) instead of
-           legs ending flat/solid. */
-        "  float fadeA = smoothstep(-uHalfH, -uHalfH * 0.72, p.y);",
-        "  float fadeB = smoothstep(-uHalfH, -uHalfH * 0.62, p.y);",
+        /* v14 dust dissolve: long smooth gradient (A lowest ~19% of
+           height, B lowest ~24%); fragment thins density + alpha and
+           the point shrinks, while drift eases in quadratically with
+           decorrelated seeds — dissolving dust, no striped fringe. */
+        "  float fadeA = smoothstep(-uHalfH, -uHalfH * 0.62, p.y);",
+        "  float fadeB = smoothstep(-uHalfH, -uHalfH * 0.52, p.y);",
         "  vFade = mix(fadeA, fadeB, m);",
-        "  float drift = (1.0 - fadeA) * (1.0 - m) + (1.0 - fadeB) * m;",
-        "  p.y -= drift * aSeed * 0.5;",
-        "  p.x += (aSeed - 0.5) * drift * 0.4;",
+        "  float drift = pow(1.0 - vFade, 2.0);",
+        "  float seed2 = fract(aSeed * 13.73);",
+        "  float seed3 = fract(aSeed * 29.17);",
+        "  p.y -= drift * (0.06 + seed2 * 0.38);",
+        "  p.x += (seed3 - 0.5) * drift * 0.36;",
+        "  p.z += (seed2 - 0.5) * drift * 0.22;",
         /* gentle breathing wave through the depth */
-        "  p.z += sin(uTime * 0.7 + p.x * 1.4 + p.y * 1.1) * 0.02;",
+        "  p.z += sin(uTime * 1.309 + p.x * 1.4 + p.y * 1.1) * 0.006;",
         /* scroll scatter: drift outward + dissolve (bell curve over journey) */
         "  float ang = aSeed * 6.2831;",
         "  vec3 dir = vec3(cos(ang), sin(ang) * 0.7 + 0.35, (aSeed - 0.5) * 1.6);",
-        "  p += dir * uScatter * (0.9 + aSeed * 3.4);",
+        "  p += dir * uScatter * (0.5 + aSeed * 1.9);",
         "  p.y += uScatter * uScatter * (0.4 + aSeed * 1.1);",
         /* mouse repel, scaled to portrait width (B is narrow/full-body,
            a hero-sized radius would blow a hole through the torso) */
         "  float mScale = mix(1.0, 0.42, m);",
         "  vec2 d = p.xy - uMouse;",
         "  float dist = length(d);",
-        "  float push = exp(-(dist * dist) / (0.42 * mScale * mScale)) * uMouseStr;",
-        "  p.xy += normalize(d + 0.0001) * push * 0.20 * mScale;",
-        "  p.z += push * 0.45;",
-        /* attraction trail: ring of particles dragged along cursor velocity */
-        "  float ring = smoothstep(1.5 * mScale, 0.85 * mScale, dist) * smoothstep(0.25 * mScale, 0.8 * mScale, dist);",
-        "  p.xy += uMouseVel * ring * 0.16 * uMouseStr;",
-        "  p.z += ring * length(uMouseVel) * 0.12 * uMouseStr;",
+        /* v14 precise local repel: radius ~1/4 of before, gentler push */
+        "  float push = exp(-(dist * dist) / (0.085 * mScale * mScale)) * uMouseStr;",
+        "  p.z += push * 0.10;",
+        /* cursor torch light: tight radius, subtle brighten */
+        "  vLight = exp(-(dist * dist) / (0.16 * mScale * mScale)) * uMouseStr;",
+        /* click shockwave: expanding ring disperses, then reforms */
+        "  float sAge = uTime - uShock.z;",
+        "  if (sAge > 0.0 && sAge < 1.6) {",
+        "    vec2 sd = p.xy - uShock.xy;",
+        "    float sDist = length(sd);",
+        "    float waveR = sAge * 2.4 * mScale;",
+        "    float wave = exp(-pow(sDist - waveR, 2.0) / (0.035 * mScale * mScale)) * exp(-sAge * 2.1) * uShock.w;",
+        "    p.xy += (sd / max(sDist, 0.001)) * wave * 0.17 * mScale;",
+        "    p.z += wave * 0.13;",
+        "  }",
+        /* attraction trail: tight ring dragged along cursor velocity */
+        "  p.z += push * length(uMouseVel) * 0.03;",
         /* cursor-path dispersion: every recent cursor position shoves
            nearby particles outward + seed-random disorder + velocity drag;
            strength decays exp(-age*2.4) with a damped sine so particles
@@ -604,32 +722,49 @@
         "    if (uTrailOn < 0.5) break;",
         "    vec4 tp = uTrail[i];",
         "    float age = uTime - tp.z;",
-        /* longer, softer life: displacement grows in, then melts back */
-        "    float life = (1.0 - exp(-age * 7.0)) * exp(-age * 1.15) * step(0.0, age) * step(age, 2.6);",
-        "    vec2 td = p.xy - tp.xy;",
-        "    float tdist = length(td);",
-        /* wide soft falloff (gaussian-ish) — no hard sand-digging edge */
-        "    float g = exp(-(tdist * tdist) / (0.30 * mScale * mScale));",
+        "    if (age < 0.0 || age > 2.4) continue;",
+        "    vec2 vel = uTrailVel[i];",
+        "    float spd = length(vel);",
+        "    vec2 vdir = spd > 0.001 ? vel / spd : vec2(1.0, 0.0);",
+        "    vec2 vperp = vec2(-vdir.y, vdir.x);",
+        /* impulse centre travels with inertia along the swipe */
+        "    vec2 centre = tp.xy + vdir * min(age * (0.25 + spd * 0.22), 0.85) * mScale;",
+        "    vec2 td = p.xy - centre;",
+        "    float along = dot(td, vdir);",
+        "    float perp = dot(td, vperp);",
+        /* anisotropic falloff: long stream along motion, narrow across —
+           continuous fluid ribbon, never dotted circles */
+        "    float sigA = (0.30 + min(spd, 2.5) * 0.16) * mScale;",
+        "    float sigP = 0.16 * mScale;",
+        "    float g = exp(-(along * along) / (sigA * sigA) - (perp * perp) / (sigP * sigP));",
+        /* fast attack, long glide home with slight overshoot settle */
+        "    float life = (1.0 - exp(-age * 11.0)) * exp(-age * 1.02);",
         "    float fall = g * life;",
-        "    vec2 radial = td / max(tdist, 0.001);",
-        /* curl swirl: rotate push direction by fall+seed so particles
-           stream around the cursor like liquid, not straight-line sand */
-        "    float sw = fall * (1.5 + aSeed * 0.9) + sin(uTime * 0.9 + aSeed * 12.0) * 0.12 * fall;",
-        "    float cs = cos(sw), sn = sin(sw);",
-        "    vec2 sdir = mat2(cs, -sn, sn, cs) * radial;",
-        "    float spring = 1.0 + 0.16 * sin(age * 9.0) * exp(-age * 3.0);",
-        "    p.xy += sdir * pow(fall, 1.35) * (0.34 + tp.w * 0.10) * mScale * spring;",
-        "    p.xy += rnd * fall * fall * 0.05 * mScale;",
-        /* velocity inheritance: particles are carried along the stroke */
-        "    p.xy += uTrailVel[i] * fall * 0.20 * mScale;",
-        "    p.z += fall * 0.20;",
+        "    float throwAmt = fall * (0.42 + min(spd, 2.5) * 0.38) * mScale;",
+        "    p.xy += vdir * throwAmt;",
+        "    p.xy += vperp * sign(perp) * fall * fall * 0.045 * mScale;",
+        "    p.xy += rnd * fall * fall * 0.016 * mScale;",
+        "    p.z += fall * 0.10;",
         "    vHole = max(vHole, fall);",
         "  }",
+        "  float introE = smoothstep(0.0, 1.0, max(uIntro, uFinal));",
+        "  p = mix(p, aPosIntro, introE);",
+        "  vFade = mix(vFade, 1.0, introE);",
         "  vec4 mv = modelViewMatrix * vec4(p, 1.0);",
-        /* v13: point = exactly one grid cell on screen (uPointPx set
-           per-frame from box width / grid), so pixels tile seamlessly */
-        "  gl_PointSize = max(uPointPx * 10.0 / -mv.z, 1.85);",
+        /* v14: point = exactly the drawn spacing on screen (uPointPx set
+           per-frame from subject area / drawn count), shrink in the dust
+           fade, never a fat minimum that overlaps neighbours */
+        "  float shrink = mix(0.30, 1.0, pow(vFade, 0.65));",
+        "  gl_PointSize = max(uPointPx * 10.0 / -mv.z * shrink, 1.0);",
         "  gl_Position = projectionMatrix * mv;",
+        /* snap formed portraits to the device-pixel grid: one point,
+           one pixel, exact tiling like the photo itself */
+        "  if (uSnap > 0.001) {",
+        "    vec2 px = (gl_Position.xy / gl_Position.w * 0.5 + 0.5) * uViewport;",
+        "    vec2 snapped = floor(px) + 0.5;",
+        "    vec2 ndc = (mix(px, snapped, uSnap) / uViewport - 0.5) * 2.0;",
+        "    gl_Position.xy = ndc * gl_Position.w;",
+        "  }",
         "}"
       ].join("\n"),
       fragmentShader: [
@@ -637,20 +772,32 @@
         "varying vec3 vColor;",
         "varying float vFade;",
         "varying float vHole;",
+        "varying float vSeed;",
+        "varying float vLight;",
+        "varying float vIntro;",
+        "varying float vSoft;",
         "uniform float uScatter;",
         "uniform float uColorMix;",
         "uniform float uPointPx;",
         "void main(){",
-        /* square pixel, hard edge: tiles like the photo, no round gaps */
-        "  float alpha = 1.0;",
-        /* v8 MEDIUM ramp: between v6 solid black and v7 washed 0.16 —
-           darkest 0.07 (near-black only in deepest shadow), light end
-           0.72, linear shade so midtones keep presence. */
-        "  vec3 bw = mix(vec3(0.72), vec3(0.07), vShade);",
+        /* dust dissolve: density thins smoothly (random per-particle
+           survival), alpha eases — no rows, stripes or hard edge */
+        "  float keep = pow(clamp(vFade / 0.88, 0.0, 1.0), 1.6);",
+        "  if (vSeed > keep) discard;",
+        /* v14 faithful medium B&W: white shirt stays near-white (0.88),
+           skin mid-gray, suit deep but detailed (0.045 floor) — the old
+           0.72 light end turned every highlight gray */
+        "  float lumC = dot(vColor, vec3(0.2126, 0.7152, 0.0722));",
+        "  vec3 bw = mix(vec3(0.88), vec3(0.045), pow(1.0 - lumC, 1.08));",
         /* v12: the SAME particles carry true sampled RGB; hover mixes
            B&W -> color in place, dispersion continues while colored */
         "  vec3 col = mix(bw, vColor, uColorMix);",
-        "  float a = alpha * vFade * (1.0 - uScatter * 0.55) * (1.0 - vHole * 0.20);",
+        "  col = mix(col, vec3(0.07), vIntro);",
+        "  col = clamp(mix(col, col * 1.20 + 0.05, vLight * 0.55), 0.0, 1.0);",
+        "  float dustA = mix(0.30, 1.0, pow(vFade, 0.7));",
+        "  float pd = length(gl_PointCoord - 0.5);",
+        "  dustA *= mix(1.0, smoothstep(0.5, 0.10, pd) * 0.94 + 0.06, vSoft * 0.88);",
+        "  float a = dustA * (1.0 - uScatter * 0.78) * (1.0 - vHole * 0.05);",
         "  if (a < 0.004) discard;",
         "  gl_FragColor = vec4(col, a);",
         "}"
@@ -669,6 +816,8 @@
        whole journey and reforms portrait A in the hero. */
     var hero = document.querySelector(".hero");
     var slot = document.getElementById("morph-slot");
+    var cta = document.querySelector(".cta");
+    var ctaBox = null;
     var heroBox = { cx: 0, cyDoc: 0, w: 600 };
     var slotBox = null;
     function docPos(el) {
@@ -710,6 +859,10 @@
         cyDoc: heroR.top + sy + zone.y0 + (boxW / aspectA) / 2,
         w: boxW
       };
+      if (cta) {
+        var cdp = docPos(cta);
+        ctaBox = { topDoc: cdp.y, h: cta.offsetHeight };
+      }
       if (slot) {
         var img0 = slot.querySelector("img") || slot;
         var dp = docPos(img0);
@@ -732,6 +885,8 @@
        Scatter is a bell over the journey; morph runs through the middle.
        Fully reversible: scroll up and A reforms in the hero. */
     var dispP = -1;
+    var drawnCount = count;
+    geo.setDrawRange(0, drawnCount);
     function journey(dt) {
       var sy = window.scrollY || 0;
       var p;
@@ -767,12 +922,57 @@
       var bell = Math.pow(Math.sin(Math.PI * Math.min(p / 0.88, 1)), 1.25);
       uniforms.uScatter.value = Math.min(1.35, bell * (1 + scrollVelBoost));
       uniforms.uMorph.value = smooth(0.22, 0.82, p);
-      /* exact cell size on screen: A spacing boxW/gwA, B spacing from
-         its fitted width; thinned renders scale up to keep coverage */
-      var spA = boxW / A.gw;
-      var spB = boxW * (B.W * fitB / W) / B.gw;
+      /* v14 exact tiling: draw ~one point per device pixel of subject
+         area; point size = that spacing (no overlap, no gaps). Subject
+         area interpolates A box -> B fitted box through the morph. */
+      var boxH = boxW / aspectA;
+      var fracA = A.count / (A.gw * A.gh);
+      var fracB = B.count / (B.gw * B.gh);
+      var areaA = boxW * boxH * fracA;
+      var areaB = boxW * (B.W * fitB / W) * boxH * fracB;
       var mS = smooth(0.0, 1.0, uniforms.uMorph.value);
-      uniforms.uPointPx.value = (spA + (spB - spA) * mS) * thinScale * uniforms.uPR.value * 1.32;
+      var subjArea = areaA + (areaB - areaA) * mS;
+      var pr = uniforms.uPR.value;
+      var target = Math.round(subjArea * pr * pr * 0.62 * tierScale);
+      target = Math.max(160000, Math.min(count, target));
+      target = Math.round(target / 4096) * 4096;
+      if (Math.abs(target - drawnCount) > count * 0.02) {
+        drawnCount = target;
+        geo.setDrawRange(0, drawnCount);
+      }
+      var spacingCss = Math.sqrt(subjArea / drawnCount);
+      var density = drawnCount / (A.count + (B.count - A.count) * mS);
+      uniforms.uMipMix.value = Math.min(1, Math.max(0, (0.88 - density) / 0.55));
+      uniforms.uPointPx.value = spacingCss * pr * 1.58;
+      uniforms.uViewport.value.set(vw * pr, vh * pr);
+      /* snap only when formed (hero rest / About rest), release through
+         the scatter journey so motion stays fluid */
+      var formed = Math.max(1 - smooth(0.015, 0.10, p), smooth(0.90, 0.985, p));
+      /* scroll story phase 2: About B scatters again toward Selected
+         Work / Contact and reforms as the FH monogram beside the CTA */
+      uniforms.uFinal.value = 0;
+      if (ctaBox && slotBox && p >= 0.999) {
+        var start2 = slotBox.topDoc + vh * 0.55;
+        var end2 = Math.max(ctaBox.topDoc - vh * 0.55, start2 + 1);
+        var p2 = clamp01((sy - start2) / (end2 - start2));
+        if (p2 > 0) {
+          var e2 = smooth(0, 1, p2);
+          var fhW = vw > 640 ? 262 : 178; /* on-screen FH width px */
+          var fhBoxW = fhW * W / 2.7;
+          var fhCx = vw > 640 ? vw * 0.80 : vw * 0.5;
+          var fhCy = ctaBox.topDoc - sy + ctaBox.h * 0.42;
+          var cx2 = cx + (fhCx - cx) * e2;
+          var cy2 = cy + (fhCy - cy) * e2;
+          var boxW2 = boxW + (fhBoxW - boxW) * e2;
+          group.scale.setScalar((boxW2 * wpp) / W);
+          group.position.set((cx2 - vw / 2) * wpp, (vh / 2 - cy2) * wpp, 0);
+          uniforms.uScatter.value = Math.pow(Math.sin(Math.PI * Math.min(p2 / 0.92, 1)), 1.25);
+          uniforms.uFinal.value = smooth(0.52, 0.96, p2);
+          formed = Math.max(formed * (1 - p2), smooth(0.92, 1, p2));
+          cy = cy2;
+        }
+      }
+      uniforms.uSnap.value = formed * (1 - Math.min(uniforms.uScatter.value, 1)) * 0.35;
       return cy;
     }
 
@@ -803,14 +1003,15 @@
       /* record pointer path for dispersion trail (mouse + touch;
          reduced-motion never inits GL at all) */
       var tNow = clockT.getElapsedTime();
-      if (forceTrail || !lastTrail || Math.hypot(lx - lastTrail.x, ly - lastTrail.y) > 0.032) {
+      if (forceTrail || !lastTrail || Math.hypot(lx - lastTrail.x, ly - lastTrail.y) > 0.055) {
         var spd = lastTrail
           ? Math.min(Math.hypot(lx - lastTrail.x, ly - lastTrail.y) / Math.max(tNow - lastTrail.t, 0.008), 6)
           : 0;
         uniforms.uTrail.value[trailIdx].set(lx, ly, tNow, spd);
+        var vdt = lastTrail ? Math.max(tNow - lastTrail.t, 0.008) : 1;
         uniforms.uTrailVel.value[trailIdx].set(
-          lastTrail ? Math.max(-1.4, Math.min(1.4, (lx - lastTrail.x) * 2.2)) : 0,
-          lastTrail ? Math.max(-1.4, Math.min(1.4, (ly - lastTrail.y) * 2.2)) : 0);
+          lastTrail ? Math.max(-3, Math.min(3, (lx - lastTrail.x) / vdt)) : 0,
+          lastTrail ? Math.max(-3, Math.min(3, (ly - lastTrail.y) / vdt)) : 0);
         trailIdx = (trailIdx + 1) % 16;
         lastTrail = { x: lx, y: ly, t: tNow };
       }
@@ -855,13 +1056,31 @@
     /* touchcancel = browser took the gesture for scrolling, finger is
        usually still down: keep touchPos, touchend will clear it. */
 
+    /* FH intro: first load only (session flag), ~2s total. Particles
+       hold the monogram, then morph into portrait A. Reduced motion
+       never inits GL; repeat nav in the session skips straight to A. */
+    var introT0 = -1;
+    try {
+      if (!sessionStorage.getItem("fh-intro") && (window.scrollY || 0) < 10) {
+        sessionStorage.setItem("fh-intro", "1");
+        introT0 = -2; /* armed; starts at preloader lift */
+        uniforms.uIntro.value = 1;
+      }
+    } catch (err) { introT0 = -1; }
+    /* click/tap portrait: shockwave ripple */
+    window.addEventListener("pointerdown", function (e) {
+      pointerMove(e.clientX, e.clientY, true);
+      if (colorTarget > 0) {
+        uniforms.uShock.value.set(targetMouse.x, targetMouse.y, clockT.getElapsedTime(), 1);
+      }
+    }, { passive: true });
     var running = true;
     document.addEventListener("visibilitychange", function () {
       running = !document.hidden;
       if (running) requestAnimationFrame(frame);
     });
 
-    var lastFrameT = 0;
+    var lastFrameT = 0, frameEMA = 0.016, lastWatch = 0;
     function frame() {
       if (!running) return;
       requestAnimationFrame(frame);
@@ -870,8 +1089,35 @@
          30/60/120Hz, no frame-rate-dependent jitter or pop */
       var dt = Math.min(Math.max(t - lastFrameT, 0.0001), 0.05);
       lastFrameT = t;
+      /* fps watchdog: degrade invisibly if frame time stays high,
+         recover cautiously when headroom returns */
+      frameEMA = frameEMA * 0.95 + dt * 0.05;
+      if (t - lastWatch > 2) {
+        lastWatch = t;
+        if (frameEMA > 0.026 && tierScale > 0.42) {
+          tierScale = Math.max(0.42, tierScale * 0.72);
+          if (tierDPR > 1.1) {
+            tierDPR = Math.max(1.1, tierDPR - 0.25);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, tierDPR));
+            uniforms.uPR.value = Math.min(window.devicePixelRatio || 1, tierDPR);
+            layout();
+          }
+        } else if (frameEMA < 0.011 && tierScale < 1) {
+          tierScale = Math.min(1, tierScale * 1.18);
+        }
+      }
       function damp(rate) { return 1 - Math.exp(-dt * rate); }
       uniforms.uTime.value = t;
+      if (introT0 === -2 && window.__fhLift) introT0 = window.__fhLift + 300;
+      if (introT0 > 0) {
+        var ie = (performance.now() - introT0) / 1000;
+        if (ie < 0) uniforms.uIntro.value = 1;
+        else if (ie < 0.9) uniforms.uIntro.value = 1;
+        else if (ie < 2.4) {
+          var ip = (ie - 0.9) / 1.5;
+          uniforms.uIntro.value = 1 - ip * ip * (3 - 2 * ip);
+        } else { uniforms.uIntro.value = 0; introT0 = -1; }
+      }
       var syNow = window.scrollY || 0;
       var vInst = Math.min(Math.abs(syNow - lastSy) / 46, 0.85);
       lastSy = syNow;
@@ -897,7 +1143,7 @@
       }
       smx += (mx - smx) * damp(2.4);
       smy += (my - smy) * damp(2.4);
-      var sway = 1 - uniforms.uMorph.value * 0.88;
+      var sway = (1 - uniforms.uMorph.value * 0.88) * (1 - uniforms.uSnap.value * 0.82);
       group.rotation.y = (Math.sin(t * 0.24) * 0.014 + smx * 0.035) * sway;
       group.rotation.x = (Math.sin(t * 0.19) * 0.009 - smy * 0.03) * sway;
       /* pause GPU work when portrait is far offscreen (footer etc.) */
@@ -906,6 +1152,7 @@
       }
     }
     requestAnimationFrame(frame);
+    window.__fhGLReady = true;
   }
 
 })();
