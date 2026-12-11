@@ -969,8 +969,8 @@
       mesh.position.z = -0.03; mesh.renderOrder = 1;
       return mesh;
     }
-    group.add(photoMesh("assets/portrait-a-bw.png?v=21", "assets/portrait-a-color.png?v=21", W, H, 0));
-    group.add(photoMesh("assets/portrait-b-bw.png?v=21", "assets/portrait-b-color.png?v=21", B.W * fitB, B.H * fitB, 1));
+    group.add(photoMesh("assets/portrait-a-bw.png?v=22", "assets/portrait-a-color.png?v=22", W, H, 0));
+    group.add(photoMesh("assets/portrait-b-bw.png?v=22", "assets/portrait-b-color.png?v=22", B.W * fitB, B.H * fitB, 1));
     group.add(points);
     scene.add(group);
 
@@ -1217,7 +1217,7 @@
     /* touchcancel = browser took the gesture for scrolling, finger is
        usually still down: keep touchPos, touchend will clear it. */
 
-    /* FH intro: every homepage load/reload, ~4s total (1.6s hold + 2.4s morph). Particles
+    /* FH intro: every homepage load/reload, ~2.5s total (0.9s hold + 1.6s morph). Particles
        hold the monogram, then morph into portrait A. Reduced motion
        never inits GL, so it skips the intro entirely. */
     var introT0 = -1;
@@ -1259,18 +1259,24 @@
       }
       function damp(rate) { return 1 - Math.exp(-dt * rate); }
       uniforms.uTime.value = t;
-      /* v21 cinematic timing: FH holds ~1.6s clearly, then morphs to
-         the face over ~2.4s with smootherstep easing (no jerk). The
-         clock starts at the first frame AFTER preloader lift, so a
-         late GL init can never skip the monogram. */
-      if (introT0 === -2 && window.__fhLift) introT0 = performance.now() + 250;
+      /* v22 timing: FH holds ~0.9s, then morphs to the face over
+         ~1.6s with smootherstep easing (no jerk). The clock starts
+         at the first frame AFTER preloader lift, so a late GL init
+         can never skip the monogram. If the visitor scrolls right
+         away, the intro fast-forwards so it never confuses. */
+      if (introT0 === -2 && window.__fhLift) introT0 = performance.now() + 150;
       if (introT0 > 0) {
-        var ie = (performance.now() - introT0) / 1000;
-        if (ie < 1.6) uniforms.uIntro.value = 1;
-        else if (ie < 4.0) {
-          var ip = (ie - 1.6) / 2.4;
-          uniforms.uIntro.value = 1 - ip * ip * ip * (ip * (ip * 6 - 15) + 10);
-        } else { uniforms.uIntro.value = 0; introT0 = -1; }
+        if ((window.scrollY || 0) > 80) {
+          uniforms.uIntro.value += (0 - uniforms.uIntro.value) * damp(7);
+          if (uniforms.uIntro.value < 0.01) { uniforms.uIntro.value = 0; introT0 = -1; }
+        } else {
+          var ie = (performance.now() - introT0) / 1000;
+          if (ie < 0.9) uniforms.uIntro.value = 1;
+          else if (ie < 2.5) {
+            var ip = (ie - 0.9) / 1.6;
+            uniforms.uIntro.value = 1 - ip * ip * ip * (ip * (ip * 6 - 15) + 10);
+          } else { uniforms.uIntro.value = 0; introT0 = -1; }
+        }
       }
       var syNow = window.scrollY || 0;
       var vInst = Math.min(Math.abs(syNow - lastSy) / 46, 0.85);
